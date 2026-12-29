@@ -526,8 +526,8 @@ Component({
     },
 
     pauseIfRunning: function () {
+      this.clearEndConfirm();
       if (this.metro && this.metro._state === "running") {
-        this.clearEndConfirm();
         this.metro.pause();
         return true;
       }
