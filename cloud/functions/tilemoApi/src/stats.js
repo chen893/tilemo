@@ -28,27 +28,14 @@ function dayKeyFromUtcDayNumber(dayNum) {
   return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
 }
 
-function computeStreaks(dailyStatsList, todayKey) {
-  const metDayNumbers = new Set();
-  for (const stat of dailyStatsList || []) {
-    if (!stat || typeof stat.dayKey !== "string") continue;
-    if (stat.goalGroups > 0 && stat.completedCount >= stat.goalGroups) {
-      metDayNumbers.add(parseDayKeyToUtcDayNumber(stat.dayKey));
-    }
-  }
-
-  const todayNum = parseDayKeyToUtcDayNumber(todayKey);
-  let cursor = metDayNumbers.has(todayNum) ? todayNum : todayNum - 1;
-  let current = 0;
-  while (metDayNumbers.has(cursor)) {
-    current += 1;
-    cursor -= 1;
-  }
-
-  const sortedDays = Array.from(metDayNumbers).sort((a, b) => a - b);
+function computeStreaksFromSortedDays(sortedDays, todayNum) {
+  const yesterdayNum = todayNum - 1;
   let longest = 0;
   let run = 0;
   let prev = null;
+  let runEndingAtToday = 0;
+  let runEndingAtYesterday = 0;
+
   for (const dayNum of sortedDays) {
     if (prev !== null && dayNum === prev + 1) {
       run += 1;
@@ -56,10 +43,68 @@ function computeStreaks(dailyStatsList, todayKey) {
       run = 1;
     }
     if (run > longest) longest = run;
+    if (dayNum === todayNum) runEndingAtToday = run;
+    else if (dayNum === yesterdayNum) runEndingAtYesterday = run;
     prev = dayNum;
   }
 
-  return { current, longest };
+  return {
+    current: runEndingAtToday > 0 ? runEndingAtToday : runEndingAtYesterday,
+    longest
+  };
+}
+
+function computeStreaks(dailyStatsList, todayKey) {
+  const todayNum = parseDayKeyToUtcDayNumber(todayKey);
+  const yesterdayNum = todayNum - 1;
+
+  let longest = 0;
+  let run = 0;
+  let prev = null;
+  let runEndingAtToday = 0;
+  let runEndingAtYesterday = 0;
+  let outOfOrder = false;
+
+  for (const stat of dailyStatsList || []) {
+    if (!stat || typeof stat.dayKey !== "string") continue;
+    if (!(stat.goalGroups > 0 && stat.completedCount >= stat.goalGroups)) continue;
+
+    const dayNum = parseDayKeyToUtcDayNumber(stat.dayKey);
+    if (prev !== null) {
+      if (dayNum === prev) {
+        continue;
+      }
+      if (dayNum < prev) {
+        outOfOrder = true;
+        break;
+      }
+      run = dayNum === prev + 1 ? run + 1 : 1;
+    } else {
+      run = 1;
+    }
+
+    if (run > longest) longest = run;
+    if (dayNum === todayNum) runEndingAtToday = run;
+    else if (dayNum === yesterdayNum) runEndingAtYesterday = run;
+    prev = dayNum;
+  }
+
+  if (!outOfOrder) {
+    return {
+      current: runEndingAtToday > 0 ? runEndingAtToday : runEndingAtYesterday,
+      longest
+    };
+  }
+
+  const metDayNumbers = new Set();
+  for (const stat of dailyStatsList || []) {
+    if (!stat || typeof stat.dayKey !== "string") continue;
+    if (stat.goalGroups > 0 && stat.completedCount >= stat.goalGroups) {
+      metDayNumbers.add(parseDayKeyToUtcDayNumber(stat.dayKey));
+    }
+  }
+  const sortedDays = Array.from(metDayNumbers).sort((a, b) => a - b);
+  return computeStreaksFromSortedDays(sortedDays, todayNum);
 }
 
 function buildAccountSummary(dailyStatsList, todayKey, defaultGoalGroups) {
