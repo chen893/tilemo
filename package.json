@@ -10,7 +10,10 @@
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
     "lint": "turbo run lint",
-    "check:miniprogram": "node tools/miniprogram-check/smoke.js && node tools/miniprogram-check/probe.js && node tools/miniprogram-check/player-canvas.js"
+    "check:miniprogram": "node tools/miniprogram-check/smoke.js && node tools/miniprogram-check/probe.js && node tools/miniprogram-check/player-canvas.js",
+    "test:contracts": "node --test cloud/tests/contracts.test.js",
+    "test:cloud": "node --test cloud/tests/*.test.js",
+    "check:wechat-cloud": "pnpm check:miniprogram && pnpm test:cloud"
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",

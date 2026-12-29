@@ -1,0 +1,352 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tilemo.local/contracts/v1/actions.schema.json",
+  "title": "Tilemo v1 全动作请求与响应 Schema",
+  "$defs": {
+    "planId": {
+      "type": "string",
+      "enum": ["plan_beginner", "plan_steady", "plan_advanced", "plan_quick"]
+    },
+    "dayKey": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "monthKey": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}$"
+    },
+    "offsetMin": {
+      "type": "integer",
+      "minimum": -720,
+      "maximum": 840
+    },
+    "preferences": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dailyGoalGroups", "defaultPlanId", "version", "updatedAt"],
+      "properties": {
+        "dailyGoalGroups": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "defaultPlanId": { "$ref": "#/$defs/planId" },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAt": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "daySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dayKey", "goalGroups", "completedCount", "partialCount"],
+      "properties": {
+        "dayKey": { "$ref": "#/$defs/dayKey" },
+        "goalGroups": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "completedCount": { "type": "integer", "minimum": 0 },
+        "partialCount": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "accountSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["today", "streak", "totals"],
+      "properties": {
+        "today": { "$ref": "#/$defs/daySummary" },
+        "streak": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["current", "longest"],
+          "properties": {
+            "current": { "type": "integer", "minimum": 0 },
+            "longest": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["totalDays", "completedSessions", "partialSessions", "metDays"],
+          "properties": {
+            "totalDays": { "type": "integer", "minimum": 0 },
+            "completedSessions": { "type": "integer", "minimum": 0 },
+            "partialSessions": { "type": "integer", "minimum": 0 },
+            "metDays": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "sessionItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sessionId",
+        "planId",
+        "planVersion",
+        "endedAtMs",
+        "offsetMin",
+        "dayKey",
+        "completedReps",
+        "durationSec",
+        "finished",
+        "receivedAt",
+        "revision"
+      ],
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "planId": { "$ref": "#/$defs/planId" },
+        "planVersion": { "type": "integer", "const": 1 },
+        "endedAtMs": { "type": "integer", "minimum": 1577836800000 },
+        "offsetMin": { "$ref": "#/$defs/offsetMin" },
+        "dayKey": { "$ref": "#/$defs/dayKey" },
+        "completedReps": { "type": "integer", "minimum": 1, "maximum": 15 },
+        "durationSec": { "type": "integer", "minimum": 1, "maximum": 7200 },
+        "finished": { "type": "boolean" },
+        "receivedAt": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "actions": {
+    "account.open": {
+      "requiresDataEpoch": false,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["consentVersion", "consented", "offsetMin"],
+        "properties": {
+          "consentVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "consented": { "type": "boolean", "const": true },
+          "offsetMin": { "$ref": "#/$defs/offsetMin" }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["accountId", "dataEpoch", "status", "consentVersion", "revision", "created", "preferences", "summary"],
+        "properties": {
+          "accountId": { "type": "string", "minLength": 8, "maxLength": 128 },
+          "dataEpoch": { "type": "string", "minLength": 8, "maxLength": 128 },
+          "status": { "type": "string", "const": "active" },
+          "consentVersion": { "type": "string" },
+          "revision": { "type": "integer", "minimum": 0 },
+          "created": { "type": "boolean" },
+          "preferences": { "$ref": "#/$defs/preferences" },
+          "summary": { "$ref": "#/$defs/accountSummary" }
+        }
+      }
+    },
+    "account.resume": {
+      "requiresDataEpoch": false,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["offsetMin"],
+        "properties": {
+          "offsetMin": { "$ref": "#/$defs/offsetMin" },
+          "lastDataEpoch": { "type": "string", "minLength": 4, "maxLength": 128 }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["accountId", "dataEpoch", "epochChanged", "status", "consentVersion", "revision", "preferences", "summary"],
+        "properties": {
+          "accountId": { "type": "string", "minLength": 8, "maxLength": 128 },
+          "dataEpoch": { "type": "string", "minLength": 8, "maxLength": 128 },
+          "epochChanged": { "type": "boolean" },
+          "status": { "type": "string", "const": "active" },
+          "consentVersion": { "type": "string" },
+          "revision": { "type": "integer", "minimum": 0 },
+          "preferences": { "$ref": "#/$defs/preferences" },
+          "summary": { "$ref": "#/$defs/accountSummary" }
+        }
+      }
+    },
+    "session.create": {
+      "requiresDataEpoch": true,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "planId", "planVersion", "endedAtMs", "offsetMin", "completedReps", "durationSec", "finished"],
+        "properties": {
+          "sessionId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+$" },
+          "planId": { "$ref": "#/$defs/planId" },
+          "planVersion": { "type": "integer", "const": 1 },
+          "endedAtMs": { "type": "integer", "minimum": 1577836800000 },
+          "offsetMin": { "$ref": "#/$defs/offsetMin" },
+          "completedReps": { "type": "integer", "minimum": 1, "maximum": 15 },
+          "durationSec": { "type": "integer", "minimum": 1, "maximum": 7200 },
+          "finished": { "type": "boolean" }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId", "duplicate", "revision", "day"],
+        "properties": {
+          "sessionId": { "type": "string" },
+          "duplicate": { "type": "boolean" },
+          "revision": { "type": "integer", "minimum": 1 },
+          "day": { "$ref": "#/$defs/daySummary" }
+        }
+      }
+    },
+    "history.month": {
+      "requiresDataEpoch": true,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["month"],
+        "properties": {
+          "month": { "$ref": "#/$defs/monthKey" }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["month", "revision", "days"],
+        "properties": {
+          "month": { "$ref": "#/$defs/monthKey" },
+          "revision": { "type": "integer", "minimum": 0 },
+          "days": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/daySummary" }
+          }
+        }
+      }
+    },
+    "history.day": {
+      "requiresDataEpoch": true,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["dayKey"],
+        "properties": {
+          "dayKey": { "$ref": "#/$defs/dayKey" },
+          "cursor": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["day", "items", "nextCursor"],
+        "properties": {
+          "day": { "$ref": "#/$defs/daySummary" },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/sessionItem" }
+          },
+          "nextCursor": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "preferences.update": {
+      "requiresDataEpoch": true,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["expectedVersion"],
+        "properties": {
+          "expectedVersion": { "type": "integer", "minimum": 1 },
+          "dailyGoalGroups": { "type": "integer", "minimum": 1, "maximum": 8 },
+          "defaultPlanId": { "$ref": "#/$defs/planId" }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "preferences"],
+        "properties": {
+          "revision": { "type": "integer", "minimum": 1 },
+          "preferences": { "$ref": "#/$defs/preferences" }
+        }
+      }
+    },
+    "data.export": {
+      "requiresDataEpoch": true,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": { "type": "string", "minLength": 1, "maxLength": 1024 },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["formatVersion", "snapshotRevision", "preferences", "dailyGoals", "items", "nextCursor", "done"],
+        "properties": {
+          "formatVersion": { "type": "integer", "const": 1 },
+          "snapshotRevision": { "type": "integer", "minimum": 0 },
+          "preferences": { "$ref": "#/$defs/preferences" },
+          "dailyGoals": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/daySummary" }
+          },
+          "items": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/sessionItem" }
+          },
+          "nextCursor": { "type": ["string", "null"] },
+          "done": { "type": "boolean" }
+        }
+      }
+    },
+    "account.delete": {
+      "requiresDataEpoch": true,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["confirmed", "operationId"],
+        "properties": {
+          "confirmed": { "type": "boolean", "const": true },
+          "operationId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[A-Za-z0-9_.-]+$" }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["jobId", "state", "receiptToken", "expiresAt"],
+        "properties": {
+          "jobId": { "type": "string", "minLength": 4, "maxLength": 128 },
+          "state": { "type": "string", "enum": ["pending", "running", "completed", "retry_needed"] },
+          "receiptToken": { "type": "string", "minLength": 16, "maxLength": 1024 },
+          "expiresAt": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "deletion.status": {
+      "requiresDataEpoch": false,
+      "request": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["jobId", "receiptToken"],
+        "properties": {
+          "jobId": { "type": "string", "minLength": 4, "maxLength": 128 },
+          "receiptToken": { "type": "string", "minLength": 16, "maxLength": 1024 }
+        }
+      },
+      "response": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["jobId", "state", "progress", "requestedAt", "expiresAt"],
+        "properties": {
+          "jobId": { "type": "string", "minLength": 4, "maxLength": 128 },
+          "state": { "type": "string", "enum": ["pending", "running", "completed", "retry_needed"] },
+          "progress": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sessionsDeleted", "dailyStatsDeleted", "preferencesDeleted", "identityDeleted", "accountDeleted"],
+            "properties": {
+              "sessionsDeleted": { "type": "integer", "minimum": 0 },
+              "dailyStatsDeleted": { "type": "integer", "minimum": 0 },
+              "preferencesDeleted": { "type": "boolean" },
+              "identityDeleted": { "type": "boolean" },
+              "accountDeleted": { "type": "boolean" }
+            }
+          },
+          "requestedAt": { "type": "integer", "minimum": 0 },
+          "expiresAt": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

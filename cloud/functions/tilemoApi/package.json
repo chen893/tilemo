@@ -1,0 +1,10 @@
+{
+  "name": "tilemo-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "今天提了么微信小程序云开发业务入口云函数（独立可打包，无父目录软链依赖）",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
