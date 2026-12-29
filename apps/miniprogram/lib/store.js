@@ -146,6 +146,118 @@ DeviceStore.prototype.clearNamespace = function () {
 };
 
 function createWxAdapter() {
+  var inFlight = {};
+  var pendingOps = {};
+  var keyGen = {};
+
+  function nextGen(key) {
+    keyGen[key] = (keyGen[key] || 0) + 1;
+    return keyGen[key];
+  }
+
+  function cancelPendingAsync(key) {
+    nextGen(key);
+    if (pendingOps[key]) {
+      var waiters = pendingOps[key].waiters;
+      delete pendingOps[key];
+      for (var i = 0; i < waiters.length; i++) {
+        waiters[i].resolve();
+      }
+    }
+  }
+
+  function runAsyncOp(key, op) {
+    return new Promise(function (resolve, reject) {
+      if (op.type === "remove") {
+        if (typeof wx !== "undefined" && typeof wx.removeStorage === "function") {
+          wx.removeStorage({
+            key: key,
+            success: function () {
+              resolve();
+            },
+            fail: function (err) {
+              reject(err || new Error("removeStorage failed"));
+            }
+          });
+        } else {
+          try {
+            wx.removeStorageSync(key);
+            resolve();
+          } catch (e) {
+            reject(e);
+          }
+        }
+      } else {
+        if (typeof wx !== "undefined" && typeof wx.setStorage === "function") {
+          wx.setStorage({
+            key: key,
+            data: op.value,
+            success: function () {
+              resolve();
+            },
+            fail: function (err) {
+              reject(err || new Error("setStorage failed"));
+            }
+          });
+        } else {
+          try {
+            wx.setStorageSync(key, op.value);
+            resolve();
+          } catch (e) {
+            reject(e);
+          }
+        }
+      }
+    });
+  }
+
+  function enqueueAsync(key, op) {
+    var gen = nextGen(key);
+    if (inFlight[key]) {
+      var waiters = pendingOps[key] ? pendingOps[key].waiters : [];
+      var coalescedPromise = new Promise(function (resolve, reject) {
+        waiters.push({ resolve: resolve, reject: reject });
+      });
+      pendingOps[key] = { op: op, gen: gen, waiters: waiters };
+      return coalescedPromise;
+    }
+
+    function drain(currentOp, currentWaiters) {
+      inFlight[key] = true;
+      return runAsyncOp(key, currentOp).then(
+        function () {
+          for (var i = 0; i < currentWaiters.length; i++) {
+            currentWaiters[i].resolve();
+          }
+          var next = pendingOps[key];
+          if (next && next.gen === keyGen[key]) {
+            delete pendingOps[key];
+            drain(next.op, next.waiters).catch(function () {});
+          } else {
+            delete pendingOps[key];
+            delete inFlight[key];
+          }
+        },
+        function (err) {
+          for (var i = 0; i < currentWaiters.length; i++) {
+            currentWaiters[i].reject(err);
+          }
+          var next = pendingOps[key];
+          if (next && next.gen === keyGen[key]) {
+            delete pendingOps[key];
+            drain(next.op, next.waiters).catch(function () {});
+          } else {
+            delete pendingOps[key];
+            delete inFlight[key];
+          }
+          throw err;
+        }
+      );
+    }
+
+    return drain(op, []);
+  }
+
   return {
     getItem: function (key) {
       try {
@@ -156,10 +268,18 @@ function createWxAdapter() {
       }
     },
     setItem: function (key, value) {
+      cancelPendingAsync(key);
       wx.setStorageSync(key, value);
     },
     removeItem: function (key) {
+      cancelPendingAsync(key);
       wx.removeStorageSync(key);
+    },
+    setItemAsync: function (key, value) {
+      return enqueueAsync(key, { type: "set", value: value });
+    },
+    removeItemAsync: function (key) {
+      return enqueueAsync(key, { type: "remove" });
     },
     getAllKeys: function (strict) {
       try {

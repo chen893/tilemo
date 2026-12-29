@@ -1200,6 +1200,345 @@ async function main() {
     appStore.setHistoryMasked(false);
   });
 
+  // 9. 性能与回归：Outbox 批量补交落盘合并、广播合并、有界并发、乱序 revision 保护与异步存储合并
+  await runCase("Outbox 批量补交：K=10 落盘<=1 次、广播=2 次、并发<=ceil(K/3) 轮次与乱序/异步写回归", async () => {
+    clearMiniprogramModuleCache();
+    const server = createMockV1Server();
+    const RTT_MS = 15;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let delayCreate = false;
+
+    const env = createWxEnv({
+      onCallFunction: (req) => {
+        if (delayCreate && req.data.action === "session.create") {
+          inFlight += 1;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          return new Promise((resolve) => {
+            setTimeout(() => {
+              inFlight -= 1;
+              resolve(server.handleEnvelope(req.data));
+            }, RTT_MS);
+          });
+        }
+        return server.handleEnvelope(req.data);
+      }
+    });
+
+    // 统计存储写盘次数与序列化字节数
+    let setSyncCalls = 0;
+    let removeSyncCalls = 0;
+    let setSyncBytes = 0;
+    const origSetSync = env.wx.setStorageSync;
+    const origRemoveSync = env.wx.removeStorageSync;
+    env.wx.setStorageSync = (k, v) => {
+      setSyncCalls += 1;
+      setSyncBytes += Buffer.byteLength(String(v), "utf8");
+      return origSetSync(k, v);
+    };
+    env.wx.removeStorageSync = (k) => {
+      removeSyncCalls += 1;
+      return origRemoveSync(k);
+    };
+
+    global.wx = env.wx;
+    global.getApp = () => ({ globalData: {} });
+    const cloudEnv = require(path.join(ROOT, "config/cloud-env.js"));
+    cloudEnv.setRuntimeEnvConfig(VALID_TEST_ENV_CONFIG);
+    const core = require(path.join(ROOT, "lib/core.js"));
+    const storeLib = require(path.join(ROOT, "lib/store.js"));
+    const { AppStoreContainer } = require(path.join(ROOT, "utils/app-store.js"));
+
+    const localOffset = core.getLocalOffsetMin();
+    const container = new AppStoreContainer({ flushConcurrency: 3 });
+    await container.openAccount({ consented: true, offsetMin: localOffset });
+
+    // A. K = 10 离线队列 + 1 条 blocked_conflict 残留，验证整批仅 1 次 setStorageSync（O(1) 字节）、2 次 emit、<= ceil(10/3)=4 轮 RTT
+    const K = 10;
+    const baseMs = Date.now();
+    for (let i = 0; i < K; i++) {
+      container.outbox.items.push({
+        sessionId: "ses_batch_k10_" + i,
+        planId: "plan_quick",
+        planVersion: 1,
+        endedAtMs: baseMs - (K - i) * 1000,
+        offsetMin: localOffset,
+        completedReps: 8,
+        durationSec: 40,
+        finished: true,
+        attempts: 1,
+        status: "pending",
+        nextRetryAt: 0,
+        lastErrorCode: "TEMPORARY",
+        lastErrorMessage: "offline",
+        lastRequestIdMasked: "",
+        createdAt: baseMs,
+        memoryOnly: false
+      });
+    }
+    container.outbox.items.push({
+      sessionId: "ses_batch_conflict_keep",
+      planId: "plan_quick",
+      planVersion: 1,
+      endedAtMs: baseMs - 20000,
+      offsetMin: localOffset,
+      completedReps: 8,
+      durationSec: 40,
+      finished: true,
+      attempts: 1,
+      status: "blocked_conflict",
+      nextRetryAt: 0,
+      lastErrorCode: "ID_CONFLICT",
+      lastErrorMessage: "conflict",
+      lastRequestIdMasked: "req_...001",
+      createdAt: baseMs,
+      memoryOnly: false
+    });
+    container.outbox.persist();
+
+    setSyncCalls = 0;
+    removeSyncCalls = 0;
+    setSyncBytes = 0;
+    maxInFlight = 0;
+    let emitCalls = 0;
+    const origEmit = container.emit.bind(container);
+    container.emit = () => {
+      emitCalls += 1;
+      return origEmit();
+    };
+
+    delayCreate = true;
+    const t0 = Date.now();
+    const flushRes = await container.flushOutbox({ force: true });
+    const elapsedMs = Date.now() - t0;
+    delayCreate = false;
+
+    const totalPersists = setSyncCalls + removeSyncCalls;
+    assert.equal(flushRes.flushed, K, "应全部补交 K=10 条 pending 记录");
+    assert.equal(flushRes.remaining, 1, "blocked_conflict 记录应保留在队列中");
+    assert.ok(totalPersists <= 1, "K=10 批量补交最多允许 1 次存储落盘，实际=" + totalPersists);
+    assert.equal(setSyncCalls, 1, "有残留项时应仅调用 1 次 wx.setStorageSync");
+    assert.ok(setSyncBytes < 1000, "残留 1 项序列化字节数应为 O(1) 而非 O(K^2)，实际=" + setSyncBytes);
+    assert.equal(emitCalls, 2, "K=10 批量补交应仅触发 2 次 AppStoreContainer.emit（开始与结束），实际=" + emitCalls);
+    assert.equal(maxInFlight, 3, "默认并发 C=3 时峰值并发应为 3");
+    assert.ok(
+      elapsedMs < K * RTT_MS,
+      "并发补交耗时应显著小于串行 K*RTT（elapsed=" + elapsedMs + "ms, serial>=" + K * RTT_MS + "ms）"
+    );
+    assert.equal(container.getState().summary.today.completedCount, K, "今日完成组数应准确累加到 K");
+
+    // 清理冲突项后，再测全清空场景：1 次 removeStorageSync，0 次 setStorageSync，2 次 emit
+    container.outbox.discardItem("ses_batch_conflict_keep");
+    for (let i = 0; i < K; i++) {
+      container.outbox.items.push({
+        sessionId: "ses_batch_empty_" + i,
+        planId: "plan_quick",
+        planVersion: 1,
+        endedAtMs: baseMs - (K - i) * 500,
+        offsetMin: localOffset,
+        completedReps: 8,
+        durationSec: 40,
+        finished: true,
+        attempts: 0,
+        status: "pending",
+        nextRetryAt: 0,
+        lastErrorCode: null,
+        lastErrorMessage: "",
+        lastRequestIdMasked: "",
+        createdAt: baseMs,
+        memoryOnly: false
+      });
+    }
+    container.outbox.persist();
+    setSyncCalls = 0;
+    removeSyncCalls = 0;
+    emitCalls = 0;
+    const emptyFlush = await container.flushOutbox({ force: true });
+    assert.equal(emptyFlush.flushed, K);
+    assert.equal(emptyFlush.remaining, 0);
+    assert.equal(setSyncCalls + removeSyncCalls, 1, "全清空批量补交应仅触发 1 次存储操作");
+    assert.equal(setSyncCalls, 0, "全清空时不应调用 setStorageSync");
+    assert.equal(removeSyncCalls, 1, "全清空时应仅调用 1 次 removeStorageSync");
+    assert.equal(emitCalls, 2, "全清空批量补交应仅触发 2 次 emit");
+
+    // B. flushConcurrency=1 严格首个错误即停语义，同时保留落盘与广播合并收益
+    const serialContainer = new AppStoreContainer({ flushConcurrency: 1 });
+    await serialContainer.openAccount({ consented: true, offsetMin: localOffset });
+    for (let i = 0; i < 5; i++) {
+      serialContainer.outbox.items.push({
+        sessionId: "ses_serial_stop_" + i,
+        planId: "plan_quick",
+        planVersion: 1,
+        endedAtMs: baseMs - i * 1000,
+        offsetMin: localOffset,
+        completedReps: 8,
+        durationSec: 40,
+        finished: true,
+        attempts: 0,
+        status: "pending",
+        nextRetryAt: 0,
+        lastErrorCode: null,
+        lastErrorMessage: "",
+        lastRequestIdMasked: "",
+        createdAt: baseMs,
+        memoryOnly: false
+      });
+    }
+    serialContainer.outbox.persist();
+    let serialEmits = 0;
+    const origSerialEmit = serialContainer.emit.bind(serialContainer);
+    serialContainer.emit = () => {
+      serialEmits += 1;
+      return origSerialEmit();
+    };
+    setSyncCalls = 0;
+    removeSyncCalls = 0;
+    const callsBeforeSerial = server.callHistory.length;
+    server.setForceError((envelope) => {
+      if (envelope.action === "session.create" && envelope.data.sessionId === "ses_serial_stop_1") {
+        return { code: "TEMPORARY", message: "transient" };
+      }
+      return null;
+    });
+    const serialRes = await serialContainer.flushOutbox({ force: true });
+    server.setForceError(null);
+    const serialCreateCalls = server.callHistory
+      .slice(callsBeforeSerial)
+      .filter((c) => c.envelope.action === "session.create");
+    assert.equal(serialCreateCalls.length, 2, "flushConcurrency=1 遇首个 TEMPORARY 后必须立即停止，仅发 2 次请求");
+    assert.equal(serialRes.flushed, 1);
+    assert.equal(serialRes.remaining, 4);
+    assert.equal(setSyncCalls + removeSyncCalls, 1, "串行遇错停止后也仅落盘 1 次");
+    assert.equal(serialEmits, 2, "串行遇错停止后也仅广播 2 次");
+    serialContainer.outbox.discardAll();
+
+    // C. 并发乱序回包：旧 day.revision 绝不覆盖更新的 monthCache 与 summary.today
+    const todayKey = core.todayKey();
+    const monthKey = todayKey.slice(0, 7);
+    const newerDay = {
+      dayKey: todayKey,
+      goalGroups: 3,
+      completedCount: 25,
+      partialCount: 0,
+      revision: 100
+    };
+    const olderDay = {
+      dayKey: todayKey,
+      goalGroups: 3,
+      completedCount: 24,
+      partialCount: 0,
+      revision: 99
+    };
+    container._applyCommittedSession(
+      { revision: 100, duplicate: false, day: newerDay },
+      { sessionId: "ses_rev_100", finished: true },
+      { deferEmit: true }
+    );
+    container._applyCommittedSession(
+      { revision: 99, duplicate: false, day: olderDay },
+      { sessionId: "ses_rev_99", finished: true },
+      { deferEmit: true }
+    );
+    assert.equal(container.getState().summary.today.revision, 100, "旧 revision 不得覆盖 summary.today");
+    assert.equal(container.getState().summary.today.completedCount, 25);
+    assert.equal(
+      container.state.monthCache[monthKey].daysByKey[todayKey].revision,
+      100,
+      "旧 revision 不得覆盖 monthCache"
+    );
+
+    // D. createWxAdapter 异步 wx.setStorage / wx.removeStorage 写合并 + 同步 setItem 满存储抛错保留
+    let asyncSetCount = 0;
+    let asyncRemoveCount = 0;
+    const pendingCallbacks = [];
+    env.wx.setStorage = (o) => {
+      asyncSetCount += 1;
+      pendingCallbacks.push(() => {
+        env.storage.set(o.key, o.data);
+        o.success && o.success();
+      });
+    };
+    env.wx.removeStorage = (o) => {
+      asyncRemoveCount += 1;
+      pendingCallbacks.push(() => {
+        env.storage.delete(o.key);
+        o.success && o.success();
+      });
+    };
+    const asyncAdapter = storeLib.createWxAdapter();
+    setSyncCalls = 0;
+    const p1 = asyncAdapter.setItemAsync("tilemo:wx:v1:coalesce_key", "v1");
+    const p2 = asyncAdapter.setItemAsync("tilemo:wx:v1:coalesce_key", "v2");
+    const p3 = asyncAdapter.setItemAsync("tilemo:wx:v1:coalesce_key", "v3");
+    assert.equal(setSyncCalls, 0, "存在 wx.setStorage 时 setItemAsync 不得调用同步 setStorageSync");
+    assert.equal(asyncSetCount, 1, "进行中写盘时后续写入应合并排队，仅 1 次在途");
+    // 放行第 1 次与合并后的第 2 次（v3），跳过中间的 v2
+    pendingCallbacks.shift()();
+    await p1;
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(asyncSetCount, 2, "v2 与 v3 应合并为 1 次后续写盘");
+    pendingCallbacks.shift()();
+    await Promise.all([p2, p3]);
+    assert.equal(env.storage.get("tilemo:wx:v1:coalesce_key"), "v3", "合并后最终值应为最新写入 v3");
+
+    const pRem = asyncAdapter.removeItemAsync("tilemo:wx:v1:coalesce_key");
+    assert.equal(asyncRemoveCount, 1);
+    pendingCallbacks.shift()();
+    await pRem;
+    assert.equal(env.storage.has("tilemo:wx:v1:coalesce_key"), false);
+
+    // 同步 setItem 在满存储时仍必须同步抛错
+    env.setStorageFull(true);
+    assert.throws(
+      () => asyncAdapter.setItem("tilemo:wx:v1:sync_full_check", "payload"),
+      /exceed storage/,
+      "新增异步方法后同步 setItem 仍须向上抛错"
+    );
+    env.setStorageFull(false);
+    delete env.wx.setStorage;
+    delete env.wx.removeStorage;
+
+    // E. 补交途中遇到 STALE_EPOCH 立即隔离并停止派发后续请求
+    const staleContainer = new AppStoreContainer({ flushConcurrency: 1 });
+    await staleContainer.openAccount({ consented: true, offsetMin: localOffset });
+    for (let i = 0; i < 4; i++) {
+      staleContainer.outbox.items.push({
+        sessionId: "ses_mid_stale_" + i,
+        planId: "plan_quick",
+        planVersion: 1,
+        endedAtMs: baseMs - i * 1000,
+        offsetMin: localOffset,
+        completedReps: 8,
+        durationSec: 40,
+        finished: true,
+        attempts: 0,
+        status: "pending",
+        nextRetryAt: 0,
+        lastErrorCode: null,
+        lastErrorMessage: "",
+        lastRequestIdMasked: "",
+        createdAt: baseMs,
+        memoryOnly: false
+      });
+    }
+    staleContainer.outbox.persist();
+    const callsBeforeStale = server.callHistory.length;
+    server.setForceError((envelope) => {
+      if (envelope.action === "session.create" && envelope.data.sessionId === "ses_mid_stale_1") {
+        return { code: "STALE_EPOCH", message: "数据代次已过期" };
+      }
+      return null;
+    });
+    await staleContainer.flushOutbox({ force: true });
+    server.setForceError(null);
+    const staleCreates = server.callHistory
+      .slice(callsBeforeStale)
+      .filter((c) => c.envelope.action === "session.create");
+    assert.equal(staleCreates.length, 2, "STALE_EPOCH 后必须立即停止派发后续项");
+    assert.equal(staleContainer.getState().outbox.quarantined, true);
+    assert.equal(staleContainer.getState().accountStatus, "auth_failed");
+  });
+
   console.log("\n=== P2 云开发客户端自动化合成测试 ===");
   console.log(results.join("\n"));
   const failed = results.filter((r) => r.startsWith("FAIL")).length;

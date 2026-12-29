@@ -120,12 +120,13 @@ function AppStoreContainer(options) {
   this.outbox = new outboxLib.OutboxManager({
     storage: opts.outboxStorage,
     now: opts.now,
+    flushConcurrency: opts.flushConcurrency,
     onChange: function (snap) {
       self.state.outbox = snap;
       self.emit();
     },
-    onSessionCommitted: function (data, item) {
-      self._applyCommittedSession(data, item);
+    onSessionCommitted: function (data, item, commitOpts) {
+      self._applyCommittedSession(data, item, commitOpts);
     },
     onAuthBlocked: function (code, err) {
       self.state.accountStatus = code === ERROR_CODES.CONSENT_REQUIRED ? "idle" : "auth_failed";
@@ -325,27 +326,54 @@ AppStoreContainer.prototype._activateAccount = function (envId, data) {
   this.emit();
 };
 
-AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
+AppStoreContainer.prototype._applyCommittedSession = function (data, item, options) {
   if (!data || !data.day) return;
+  var deferEmit = options === true || !!(options && options.deferEmit);
   var day = data.day;
   var dayKey = day.dayKey;
+  var incomingRev =
+    typeof day.revision === "number"
+      ? day.revision
+      : typeof data.revision === "number"
+        ? data.revision
+        : 0;
 
   if (this.state.account && typeof data.revision === "number") {
     this.state.account.revision = Math.max(this.state.account.revision || 0, data.revision);
   }
   this.state.lastSyncAt = Date.now();
 
-  // 更新内存月历缓存
+  // 更新内存月历缓存（按 day.revision 保护，防止并发补交乱序回包覆盖更新的日摘要）
   var monthKey = dayKey.slice(0, 7);
   if (!this.state.monthCache[monthKey]) {
     this.state.monthCache[monthKey] = { revision: data.revision || 0, daysByKey: {} };
   }
-  this.state.monthCache[monthKey].daysByKey[dayKey] = Object.assign({}, day);
+  if (typeof data.revision === "number") {
+    this.state.monthCache[monthKey].revision = Math.max(
+      this.state.monthCache[monthKey].revision || 0,
+      data.revision
+    );
+  }
+  var existingMonthDay = this.state.monthCache[monthKey].daysByKey[dayKey];
+  var existingMonthRev =
+    existingMonthDay && typeof existingMonthDay.revision === "number"
+      ? existingMonthDay.revision
+      : -1;
+  if (!existingMonthDay || incomingRev >= existingMonthRev) {
+    this.state.monthCache[monthKey].daysByKey[dayKey] = Object.assign({}, day);
+  }
 
   // 若当日是今天，同步更新 summary.today 与增量 totals（首次成功时）
   var today = core.todayKey();
   if (dayKey === today) {
-    this.state.summary.today = Object.assign({}, day);
+    var existingToday = this.state.summary && this.state.summary.today;
+    var existingTodayRev =
+      existingToday && existingToday.dayKey === dayKey && typeof existingToday.revision === "number"
+        ? existingToday.revision
+        : -1;
+    if (!existingToday || existingToday.dayKey !== dayKey || incomingRev >= existingTodayRev) {
+      this.state.summary.today = Object.assign({}, day);
+    }
   }
 
   if (!data.duplicate && item) {
@@ -356,7 +384,11 @@ AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
     }
     if (this.state.dayCache[dayKey]) {
       var cached = this.state.dayCache[dayKey];
-      cached.day = Object.assign({}, day);
+      var cachedDayRev =
+        cached.day && typeof cached.day.revision === "number" ? cached.day.revision : -1;
+      if (!cached.day || incomingRev >= cachedDayRev) {
+        cached.day = Object.assign({}, day);
+      }
       var exists = false;
       for (var i = 0; i < cached.items.length; i++) {
         if (cached.items[i].sessionId === item.sessionId) {
@@ -382,7 +414,9 @@ AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
     }
   }
 
-  this.emit();
+  if (!deferEmit) {
+    this.emit();
+  }
 };
 
 // 显式同意后开启云端账户（account.open）
