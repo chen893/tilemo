@@ -30,6 +30,7 @@
     <block wx:else>
       <view class="done-title">今天，提了。</view>
       <view class="hint">{{doneSub}}</view>
+      <view class="hint" wx:if="{{saveStatusText}}">{{saveStatusText}}</view>
       <view class="done-summary" wx:if="{{doneSummary}}">{{doneSummary}}</view>
     </block>
   </view>

@@ -14,6 +14,32 @@ function todayKey() {
   return ymd(new Date());
 }
 
+// 获取当前本地相对 UTC 的时差（分钟，东八区为 +480）。
+function getLocalOffsetMin(date) {
+  var d = date instanceof Date ? date : new Date();
+  return -d.getTimezoneOffset();
+}
+
+// 按服务端一致口径（endedAtMs + offsetMin）计算归属自然日 YYYY-MM-DD。
+function computeDayKey(endedAtMs, offsetMin) {
+  var shifted = new Date(Number(endedAtMs) + Number(offsetMin || 0) * 60000);
+  return (
+    shifted.getUTCFullYear() +
+    "-" +
+    pad2(shifted.getUTCMonth() + 1) +
+    "-" +
+    pad2(shifted.getUTCDate())
+  );
+}
+
+var sessionIdSeq = 0;
+function generateSessionId() {
+  sessionIdSeq += 1;
+  var randA = Math.floor(Math.random() * 0x100000000).toString(36);
+  var randB = Math.floor(Math.random() * 0x100000000).toString(36);
+  return "ses_" + Date.now().toString(36) + "_" + sessionIdSeq.toString(36) + "_" + randA + randB;
+}
+
 function clamp(v, a, b) {
   return Math.max(a, Math.min(b, v));
 }
@@ -67,7 +93,9 @@ var QUOTES = [
 ];
 
 function completedCountOfDay(day) {
-  if (!day || !day.sessions || !day.sessions.length) return 0;
+  if (!day) return 0;
+  if (typeof day.completedCount === "number") return day.completedCount;
+  if (!day.sessions || !day.sessions.length) return 0;
   var n = 0;
   for (var i = 0; i < day.sessions.length; i++) {
     if (day.sessions[i].finished !== false) n++;
@@ -76,8 +104,9 @@ function completedCountOfDay(day) {
 }
 
 function dayMeetsGoal(day) {
-  if (!day || !day.sessions || !day.sessions.length) return false;
-  return completedCountOfDay(day) >= day.goalGroups;
+  if (!day) return false;
+  var goal = day.goalGroups || 1;
+  return completedCountOfDay(day) >= goal;
 }
 
 function heatLevel(sessions, goalGroups) {
@@ -93,7 +122,9 @@ function heatLevel(sessions, goalGroups) {
 function levelOfDay(day) {
   if (!day) return 0;
   var done = completedCountOfDay(day);
-  if (done === 0 && day.sessions && day.sessions.length > 0) return 1;
+  var partial = typeof day.partialCount === "number" ? day.partialCount : 0;
+  var total = day.sessions && day.sessions.length ? day.sessions.length : done + partial;
+  if (done === 0 && total > 0) return 1;
   return heatLevel({ length: done }, day.goalGroups);
 }
 
@@ -146,17 +177,35 @@ function recordSession(store, plan, completedReps, durationSec, finished) {
 }
 
 function aggregateStats(store) {
+  if (store && typeof store.getSummary === "function") {
+    var summary = store.getSummary();
+    if (summary && summary.totals) {
+      var totals = summary.totals;
+      return {
+        totalDays: totals.totalDays || 0,
+        totalSessions: (totals.completedSessions || 0) + (totals.partialSessions || 0),
+        completedSessions: totals.completedSessions || 0,
+        metDays: totals.metDays || 0,
+        lastTs: 0,
+        keysCount: totals.totalDays || 0
+      };
+    }
+  }
   var totalDays = 0;
   var totalSessions = 0;
   var completedSessions = 0;
   var metDays = 0;
   var lastTs = 0;
   var keysCount = 0;
-  var entries = store.allDayEntries();
+  var entries = store && typeof store.allDayEntries === "function" ? store.allDayEntries() : [];
   for (var i = 0; i < entries.length; i++) {
     var entry = entries[i].entry;
     keysCount++;
-    var n = entry && entry.sessions ? entry.sessions.length : 0;
+    var n = entry && entry.sessions
+      ? entry.sessions.length
+      : entry
+        ? (entry.completedCount || 0) + (entry.partialCount || 0)
+        : 0;
     if (n > 0) totalDays++;
     totalSessions += n;
     completedSessions += completedCountOfDay(entry);
@@ -461,6 +510,9 @@ module.exports = {
   pad2: pad2,
   ymd: ymd,
   todayKey: todayKey,
+  getLocalOffsetMin: getLocalOffsetMin,
+  computeDayKey: computeDayKey,
+  generateSessionId: generateSessionId,
   clamp: clamp,
   planDurationSec: planDurationSec,
   formatDuration: formatDuration,
