@@ -13,6 +13,7 @@
 
 .topbar {
   display: flex;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
   padding: 64rpx 48rpx 0;
@@ -22,6 +23,30 @@
   font-size: 28rpx;
   font-weight: 600;
   color: var(--text-2);
+}
+
+.progress-track {
+  width: 100%;
+  height: 8rpx;
+  margin-top: 20rpx;
+  border-radius: 999rpx;
+  background: var(--paper-deep);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999rpx;
+  background: var(--accent);
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+
+.progress-fill.is-contract {
+  background: var(--accent);
+}
+
+.progress-fill.is-relax {
+  background: var(--relax);
 }
 
 .stage {
@@ -49,7 +74,7 @@
 }
 
 .prep-meta {
-  margin-top: 40rpx;
+  margin-top: 24rpx;
   padding: 14rpx 32rpx;
   border-radius: 40rpx;
   border: 2rpx solid var(--rule);
@@ -174,7 +199,7 @@
 }
 
 .prep-hint {
-  margin-top: 36rpx;
+  margin-top: 24rpx;
 }
 
 .done-badge {
@@ -208,7 +233,8 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: 32rpx 48rpx 128rpx;
+  padding: 32rpx 48rpx 48rpx;
+  padding-bottom: calc(36rpx + env(safe-area-inset-bottom));
   border-top: 2rpx solid var(--rule);
 }
 
@@ -251,6 +277,14 @@
   border-color: transparent;
   background: transparent;
   color: var(--text-3);
+}
+
+.ctrl.is-danger {
+  min-width: 160rpx;
+  border-color: var(--danger);
+  background: var(--paper-soft);
+  color: var(--danger-text);
+  font-weight: 700;
 }
 
 .ctrl:active {

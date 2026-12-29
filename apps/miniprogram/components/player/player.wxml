@@ -1,6 +1,12 @@
 <view class="overlay" wx:if="{{visible}}">
   <view class="topbar">
     <text class="plan-summary">{{planSummary}}</text>
+    <view class="progress-track" wx:if="{{stage === 'breath'}}">
+      <view
+        class="progress-fill {{phase === 'relax' ? 'is-relax' : 'is-contract'}}"
+        style="width: {{progressPct}}%;"
+      ></view>
+    </view>
   </view>
 
   <view class="stage">
@@ -12,6 +18,7 @@
     <block wx:if="{{stage === 'prep'}}">
       <view class="phase-pill">{{phaseText}}</view>
       <view class="prep-num num">{{prepN}}</view>
+      <view class="prep-meta" wx:if="{{planDetail}}">{{planDetail}}</view>
       <view class="hint prep-hint">{{cueText}}</view>
     </block>
 
@@ -43,7 +50,7 @@
   <view class="controls">
     <block wx:if="{{stage === 'breath'}}">
       <view class="ctrl {{paused ? 'is-primary' : 'is-soft'}}" bindtap="onTogglePause">{{paused ? '继续训练' : '暂停'}}</view>
-      <view class="ctrl is-weak" bindtap="onEnd">结束</view>
+      <view class="ctrl {{confirmingEnd ? 'is-danger' : 'is-weak'}}" bindtap="onTapEnd">{{confirmingEnd ? '确认结束' : '结束'}}</view>
     </block>
     <block wx:elif="{{stage === 'prep'}}">
       <view class="ctrl" bindtap="onEnd">取消</view>

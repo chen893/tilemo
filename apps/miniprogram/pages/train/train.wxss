@@ -1,28 +1,57 @@
-.guide-link {
-  display: flex;
-  width: 100%;
-  margin-top: 8rpx;
-  text-align: center;
-  font-size: 26rpx;
-  color: var(--text-3);
-}
-
-.guide-box {
-  margin-bottom: 32rpx;
-  padding: 28rpx 32rpx;
+.guide-card {
+  margin-bottom: 28rpx;
   border-radius: 28rpx;
   border: 2rpx solid var(--rule);
-  background: var(--card);
+  background: var(--paper-soft);
+  overflow: hidden;
+}
+
+.guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 92rpx;
+  padding: 20rpx 28rpx;
+  box-sizing: border-box;
+}
+
+.guide-head:active {
+  opacity: 0.85;
+}
+
+.guide-title-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12rpx;
 }
 
 .guide-title {
   font-size: 28rpx;
   font-weight: 700;
   color: var(--text);
-  margin-bottom: 12rpx;
+}
+
+.guide-sub {
+  font-size: 24rpx;
+  color: var(--text-2);
+}
+
+.guide-toggle {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--accent-text);
+  flex-shrink: 0;
+  margin-left: 16rpx;
+}
+
+.guide-body {
+  padding: 0 28rpx 24rpx;
+  border-top: 2rpx solid var(--rule);
 }
 
 .guide-line {
+  padding-top: 20rpx;
   font-size: 26rpx;
   line-height: 40rpx;
   color: var(--text-2);
@@ -34,16 +63,10 @@
   background: var(--card);
   padding: 40rpx;
   margin-bottom: 28rpx;
-  transition: transform 0.12s ease, opacity 0.12s ease;
 }
 
 .plan.is-default {
   border-color: var(--accent);
-}
-
-.plan:active {
-  opacity: 0.92;
-  transform: scale(0.985);
 }
 
 .plan-top {
@@ -118,15 +141,51 @@
 }
 
 .plan-foot {
-  margin-top: 24rpx;
+  margin-top: 28rpx;
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
 }
 
-.plan-go {
-  font-size: 28rpx;
-  font-weight: 700;
+.plan-default-hint {
+  font-size: 26rpx;
+  font-weight: 600;
   color: var(--accent-text);
+}
+
+.plan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 76rpx;
+  padding: 0 32rpx;
+  border-radius: 999rpx;
+  font-size: 28rpx;
+  font-weight: 600;
+  box-sizing: border-box;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+
+.plan-btn:active {
+  opacity: 0.88;
+  transform: scale(0.98);
+}
+
+.plan-btn.is-disabled {
+  opacity: 0.45;
+}
+
+.plan-btn-secondary {
+  border: 2rpx solid var(--rule-strong);
+  background: var(--paper-soft);
+  color: var(--text);
+}
+
+.plan-btn-primary {
+  background: var(--accent-btn);
+  color: var(--on-accent-btn);
+  font-weight: 700;
 }
 
 .train-banner {

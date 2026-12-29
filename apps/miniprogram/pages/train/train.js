@@ -14,6 +14,8 @@ Page({
     plans: [],
     defaultPlanId: "",
     showGuide: false,
+    prefSaving: false,
+    savingPlanId: "",
     cloudEnabled: false,
     accountStatus: "idle",
     pendingOutboxCount: 0,
@@ -108,6 +110,54 @@ Page({
 
   onToggleGuide: function () {
     this.setData({ showGuide: !this.data.showGuide });
+  },
+
+  _showToast: function (title) {
+    if (typeof wx !== "undefined" && wx.showToast) {
+      wx.showToast({ title: title, icon: "none" });
+    }
+  },
+
+  onSetDefault: function (e) {
+    var self = this;
+    var id = e && e.currentTarget && e.currentTarget.dataset ? e.currentTarget.dataset.id : "";
+    if (!id || id === this.data.defaultPlanId) {
+      return Promise.resolve({ ok: false, noop: true });
+    }
+    if (!appStore.isCloudRecordingEnabled()) {
+      this._showToast("开启云端记录后可切换默认方案");
+      this.onOpenConsent();
+      return Promise.resolve({ ok: false, consentRequired: true });
+    }
+    if (this.data.prefSaving) {
+      return Promise.resolve({ ok: false, busy: true });
+    }
+
+    this.setData({ prefSaving: true, savingPlanId: id });
+    return Promise.resolve(appStore.updateCloudPreferences({ defaultPlanId: id }))
+      .then(function (res) {
+        self.setData({ prefSaving: false, savingPlanId: "" });
+        self.renderFromState(appStore.getState());
+        if (res && res.ok) {
+          self._showToast("已设为默认方案");
+          return res;
+        }
+        if (res && res.conflict) {
+          self._showToast("云端偏好已更新，请核对后重试");
+          return res;
+        }
+        var errMsg =
+          res && res.error && res.error.message ? res.error.message : "设置失败，请稍后重试";
+        self._showToast(errMsg);
+        return res;
+      })
+      .catch(function (err) {
+        self.setData({ prefSaving: false, savingPlanId: "" });
+        self.renderFromState(appStore.getState());
+        var errMsg = err && err.message ? err.message : "设置失败，请稍后重试";
+        self._showToast(errMsg);
+        return { ok: false, error: { message: errMsg } };
+      });
   },
 
   onPick: function (e) {

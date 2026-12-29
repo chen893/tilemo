@@ -189,6 +189,41 @@ check("player 走完一整组（异步云端提交）", async () => {
   player.metro.dispose();
 });
 
+check("player 已暂停态处于结束待确认时隐藏页面会无条件清理确认态", () => {
+  device.use();
+  const store = device.appStore.getStore();
+  const plan = store.getPlans()[0];
+  const player = device.makeComponent("components/player/player.js");
+  activePlayer = player;
+  const trainPage = device.makePage("pages/train/train.js", selectStub);
+  trainPage.onLoad();
+  player.start(plan);
+  player.metro.beginRunning();
+  assert.equal(player.data.stage, "breath", "应处于呼吸训练阶段");
+
+  // 先暂停，再点击一次「结束」进入 3 秒待确认态
+  player.onTogglePause();
+  assert.equal(player.data.paused, true, "播放器应处于已暂停态");
+  player.onTapEnd();
+  assert.equal(player.data.confirmingEnd, true, "已暂停态首次点击结束应进入待确认态");
+  assert.ok(player.endConfirmTimer, "应已创建二次确认自动复位定时器");
+
+  // 3 秒内触发页面隐藏（train.onHide -> player.pauseIfRunning）
+  trainPage.onHide();
+  assert.equal(player.data.confirmingEnd, false, "已暂停态页面隐藏后应无条件清理 confirmingEnd");
+  assert.equal(player.endConfirmTimer, null, "已暂停态页面隐藏后应清理确认定时器");
+  assert.equal(player.pauseIfRunning(), false, "已暂停态调用 pauseIfRunning 应返回 false");
+
+  // 返回后再次单次点击「结束」不得直接结束训练，而是重新进入待确认态
+  player.onTapEnd();
+  assert.equal(player.data.stage, "breath", "返回后单次点击结束不应直接结束训练");
+  assert.equal(player.data.confirmingEnd, true, "返回后首次点击结束应重新进入待确认态");
+
+  player.clearEndConfirm();
+  player.metro.dispose();
+  trainPage.onUnload();
+});
+
 check("分享卡三种类型绘制", async () => {
   device.use();
   const store = device.appStore.getStore();
