@@ -55,6 +55,7 @@ Component({
       this.lastPhase = "";
       this.pendingMilestone = null;
       this.wantShare = "";
+      this.wantOpenConsent = false;
       this.pandaEngine = new panda.PandaEngine();
       this.pandaCanvas = null;
       this.pandaCtx = null;
@@ -96,11 +97,13 @@ Component({
         onAfterClose: function (completion) {
           var milestone = self.pendingMilestone;
           var share = self.wantShare;
+          var openConsent = !!self.wantOpenConsent;
           var finalSaveState = self.data.saveState;
           var finalSaveStatusText = self.data.saveStatusText;
           var cloudConfirmed = finalSaveState === "saved_cloud";
           self.pendingMilestone = null;
           self.wantShare = "";
+          self.wantOpenConsent = false;
           self.stopPandaLoop();
           self.setData({
             visible: false,
@@ -115,6 +118,7 @@ Component({
             finished: !!completion,
             milestone: cloudConfirmed ? milestone : null,
             share: cloudConfirmed ? share : "",
+            openConsent: openConsent,
             saveState: finalSaveState,
             saveStatusText: finalSaveStatusText,
             cloudConfirmed: cloudConfirmed
@@ -268,6 +272,8 @@ Component({
       this.lastSubmitPromise = null;
       this.lastPhase = "";
       this.pendingMilestone = null;
+      this.wantShare = "";
+      this.wantOpenConsent = false;
       this.settings = appStore.getStore().getSettings();
       this.themeMode = themeUtil.resolve(this.settings && this.settings.theme);
       this.pandaEngine.reset();
@@ -534,6 +540,11 @@ Component({
         return;
       }
       this.wantShare = "daily";
+      if (this.metro) this.metro.close(true);
+    },
+
+    onOpenConsent: function () {
+      this.wantOpenConsent = true;
       if (this.metro) this.metro.close(true);
     },
 

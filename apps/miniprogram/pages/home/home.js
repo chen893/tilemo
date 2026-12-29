@@ -41,6 +41,7 @@ Page({
     outboxSyncing: false,
     planName: "",
     planDuration: "",
+    planRhythm: "",
     ctaText: "开始训练"
   },
 
@@ -116,6 +117,16 @@ Page({
     var dateLabel = now.getMonth() + 1 + "." + core.pad2(now.getDate()) + " " + WEEK[now.getDay()];
     var planName = activePlan ? activePlan.name : "";
     var planDuration = activePlan ? core.formatPlanDuration(activePlan) : "";
+    var planRhythm = activePlan
+      ? "收紧 " +
+        activePlan.contract +
+        " 秒 · 放松 " +
+        activePlan.relax +
+        " 秒 · " +
+        activePlan.reps +
+        " 次" +
+        (activePlan.sets && activePlan.sets > 1 ? " × " + activePlan.sets + " 组" : "")
+      : "";
     var outbox = st.outbox || { totalCount: 0, syncing: false };
     var days = core.lastDays(7);
     var todayStr = core.todayKey();
@@ -228,6 +239,7 @@ Page({
       outboxSyncing: !!outbox.syncing,
       planName: planName,
       planDuration: planDuration,
+      planRhythm: planRhythm,
       ctaText: viewState === "active" && isDone ? "再练一组" : "开始训练"
     });
   },
@@ -271,6 +283,10 @@ Page({
     this.loadAll();
     var d = e.detail || {};
     var self = this;
+    if (d.openConsent === true) {
+      this.onOpenConsent();
+      return;
+    }
     if (d.cloudConfirmed === false || !shareLib.canBuildShareCard(appStore.getState())) {
       return;
     }

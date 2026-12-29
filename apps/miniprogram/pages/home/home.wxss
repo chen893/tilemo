@@ -47,6 +47,8 @@
   color: var(--relax-text);
   font-size: 24rpx;
   font-weight: 700;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .quote {
@@ -178,6 +180,80 @@
 
 .cta {
   margin-top: 52rpx;
+}
+
+.cta.is-idle-cta {
+  margin-top: 32rpx;
+}
+
+.plan-card {
+  margin-top: 36rpx;
+  padding: 32rpx 36rpx;
+  border-radius: 32rpx;
+  border: 2rpx solid var(--rule);
+  background: var(--paper-soft);
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.plan-card-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.plan-card-name {
+  font-size: 36rpx;
+  font-weight: 700;
+  color: var(--text);
+  margin-right: 16rpx;
+}
+
+.plan-card-dur {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card-switch {
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--accent-text);
+  margin: -20rpx -16rpx -20rpx 12rpx;
+  flex-shrink: 0;
+}
+
+.plan-card-switch:active {
+  opacity: 0.6;
+}
+
+.plan-card-rhythm {
+  margin-top: 16rpx;
+  padding: 16rpx 22rpx;
+  border-radius: 20rpx;
+  background: var(--paper-deep);
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-card-note {
+  margin-top: 16rpx;
+  font-size: 24rpx;
+  line-height: 1.5;
+  color: var(--text-3);
+}
+
+.cloud-card {
+  margin-top: 40rpx;
 }
 
 .plan-subtle {
