@@ -61,8 +61,40 @@ function byteLength(str) {
   if (typeof Buffer !== "undefined" && typeof Buffer.byteLength === "function") {
     return Buffer.byteLength(str, "utf8");
   }
-  // 小程序 JS 运行时无 Node Buffer，使用 UTF-8 编码估算精确字节数
-  return encodeURIComponent(str).replace(/%[A-F\d]{2}/g, "U").length;
+  // 小程序 JS 运行时无 Node Buffer，按 UTF-16 码元循环精确计算 UTF-8 字节数（零分配）
+  var bytes = 0;
+  var len = str.length;
+  for (var i = 0; i < len; i++) {
+    var code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < len) {
+        var next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+          continue;
+        }
+      }
+      // 孤立高代理按 UTF-8 替换字符 U+FFFD 计 3 字节，不抛 URIError
+      bytes += 3;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function countNewlines(str) {
+  var count = 0;
+  var idx = -1;
+  while ((idx = str.indexOf("\n", idx + 1)) !== -1) {
+    count += 1;
+  }
+  return count;
 }
 
 function removeInactive() {
@@ -183,16 +215,17 @@ function fetchFullCloudExport(container, options) {
         return fetchNext(data.nextCursor);
       }
 
-      var payload = stripSensitive({
+      var fallbackState = !accountPrefs || !summary ? container.getState() : null;
+      var payload = {
         formatVersion: 1,
         schema: "tilemo.wx.cloud.export.v1",
         exportedAt: exportedAt || new Date().toISOString(),
         snapshotRevision: snapshotRevision || 0,
-        preferences: accountPrefs || container.getState().preferences,
-        summary: summary || container.getState().summary,
+        preferences: accountPrefs || stripSensitive(fallbackState && fallbackState.preferences),
+        summary: summary || stripSensitive(fallbackState && fallbackState.summary),
         dailyStats: dailyStatsList,
         sessions: allSessions
-      });
+      };
 
       return {
         ok: true,
@@ -228,8 +261,6 @@ function splitExportVolumes(payload, options) {
   }
 
   var sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
-  var buckets = [];
-  var current = [];
 
   function buildChunkObj(chunkSessions, partIdx, totalParts) {
     return {
@@ -245,18 +276,68 @@ function splitExportVolumes(payload, options) {
     };
   }
 
+  // 每条记录仅序列化一次：统计本身 UTF-8 字节数及内部换行后的 4 空格缩进开销
+  var itemBytesList = new Array(sessions.length);
   for (var i = 0; i < sessions.length; i++) {
-    var candidate = current.concat([sessions[i]]);
-    var testStr = JSON.stringify(buildChunkObj(candidate, buckets.length + 1, 99), null, 2);
-    if (current.length > 0 && byteLength(testStr) > maxBytes) {
-      buckets.push(current);
-      current = [sessions[i]];
-    } else {
-      current = candidate;
-    }
+    var rawItem = JSON.stringify(sessions[i], null, 2);
+    if (rawItem === undefined) rawItem = "null";
+    itemBytesList[i] = byteLength(rawItem) + countNewlines(rawItem) * 4;
   }
-  if (current.length > 0 || buckets.length === 0) {
-    buckets.push(current);
+
+  // 以 1 位数 part / totalParts 计算空卷基准字节数，后续按实际位数精确补差
+  var firstBaseBytes1 = byteLength(JSON.stringify(buildChunkObj([], 1, 1), null, 2));
+  var laterBaseBytes1 = byteLength(JSON.stringify(buildChunkObj([], 2, 1), null, 2));
+
+  function packBuckets(totalDigits) {
+    var totalExtra = totalDigits - 1;
+    var totalPlaceholder = Math.pow(10, totalDigits) - 1;
+    var packed = [];
+    var current = [];
+    var currentBytes = firstBaseBytes1 + totalExtra;
+
+    for (var idx = 0; idx < sessions.length; idx++) {
+      var itemBytes = itemBytesList[idx];
+      // JSON.stringify(..., null, 2) 对 sessions 数组的格式化开销：
+      // - 首项将 "[]" 展开为 "[\n    " + item + "\n  ]"，相对 itemBytes 增加 5 + 3 = 8 字节；
+      // - 后续项前插入 ",\n    "，相对 itemBytes 增加 6 字节。
+      var nextBytes = current.length === 0 ? currentBytes + itemBytes + 8 : currentBytes + itemBytes + 6;
+      var overflow = current.length > 0 && nextBytes > maxBytes;
+
+      // 临界边界处用真实序列化长度兜底，确保多条记录分卷绝不超出 maxBytes
+      if (!overflow && current.length > 0 && maxBytes - nextBytes < 16) {
+        var partIdx = packed.length + 1;
+        var actualBytes = byteLength(
+          JSON.stringify(buildChunkObj(current.concat([sessions[idx]]), partIdx, totalPlaceholder), null, 2)
+        );
+        if (actualBytes > maxBytes) {
+          overflow = true;
+        } else {
+          nextBytes = actualBytes;
+        }
+      }
+
+      if (overflow) {
+        packed.push(current);
+        current = [sessions[idx]];
+        var nextPartIdx = packed.length + 1;
+        currentBytes = laterBaseBytes1 + (String(nextPartIdx).length - 1) + totalExtra + itemBytes + 8;
+      } else {
+        current.push(sessions[idx]);
+        currentBytes = nextBytes;
+      }
+    }
+    if (current.length > 0 || packed.length === 0) {
+      packed.push(current);
+    }
+    return packed;
+  }
+
+  // 动态按实际总卷数位数收敛（1 -> 2 -> 3...），避免 >=100 卷时 totalParts 位数估算偏小
+  var assumedTotalDigits = 1;
+  var buckets = packBuckets(assumedTotalDigits);
+  while (String(buckets.length).length > assumedTotalDigits) {
+    assumedTotalDigits = String(buckets.length).length;
+    buckets = packBuckets(assumedTotalDigits);
   }
 
   var total = buckets.length;
@@ -445,6 +526,7 @@ module.exports = {
   removeInactive: removeInactive,
   removePaths: removePaths,
   stripSensitive: stripSensitive,
+  byteLength: byteLength,
   fetchFullCloudExport: fetchFullCloudExport,
   splitExportVolumes: splitExportVolumes,
   shareSingleVolume: shareSingleVolume,
