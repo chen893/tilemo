@@ -841,10 +841,64 @@ test("T10 多页分页导出快照一致性、待提交分流、分卷与发送/
       assert.equal(parsed.volume.totalParts, noBufVols.length);
       if (v.sessionsCount > 1) {
         assert.ok(backup.byteLength(v.content) <= 600, "多条记录卷不得超出 maxVolumeBytes");
+        assert.ok(OrigBuffer.byteLength(v.content, "utf8") <= 600, "多条记录卷真实 UTF-8 字节数不得超出 maxVolumeBytes");
       }
     });
     const mergedSessions = noBufVols.flatMap((v) => JSON.parse(v.content).sessions);
-    assert.equal(mergedSessions[3], null, "undefined session 条目应按 JSON 数组语义序列化为 null");
+    const expectedMergedSessions = edgeSessions.map((s) => (s === undefined ? null : s));
+    assert.deepEqual(
+      mergedSessions,
+      expectedMergedSessions,
+      "分卷重组后的全部会话记录必须与输入逐项完全一致（无重复、丢失或错位）"
+    );
+
+    // 验证临界 maxVolumeBytes 与 >=100 卷（3 位数 totalParts）场景下每卷真实 UTF-8 字节数严格 <= maxVolumeBytes
+    const largeSessions = [];
+    for (let m = 0; m < 250; m++) {
+      largeSessions.push({
+        sessionId: "ses_large_" + m,
+        note: "x".repeat(80),
+        completedReps: m
+      });
+    }
+    const largePayload = {
+      formatVersion: 1,
+      schema: "tilemo.wx.cloud.export.v1",
+      exportedAt: "2026-12-29T00:00:00.000Z",
+      snapshotRevision: 8,
+      preferences: { dailyGoalGroups: 3 },
+      summary: { totalSessions: largeSessions.length },
+      dailyStats: [],
+      sessions: largeSessions
+    };
+    const tightCaps = [570, 575, 580];
+    for (let cIdx = 0; cIdx < tightCaps.length; cIdx++) {
+      const cap = tightCaps[cIdx];
+      const largeVols = backup.splitExportVolumes(largePayload, { maxVolumeBytes: cap, dateStr: "2026-12-29" });
+      assert.ok(largeVols.length >= 100, "临界小上限应触发 >=100 卷以覆盖 3 位数 totalParts: cap=" + cap);
+      let hasMultiSessionVol = false;
+      largeVols.forEach((v, idx) => {
+        const parsed = JSON.parse(v.content);
+        assert.equal(parsed.volume.part, idx + 1);
+        assert.equal(parsed.volume.totalParts, largeVols.length);
+        const actualUtf8Bytes = OrigBuffer.byteLength(v.content, "utf8");
+        assert.equal(backup.byteLength(v.content), actualUtf8Bytes);
+        if (v.sessionsCount > 1) {
+          hasMultiSessionVol = true;
+          assert.ok(
+            actualUtf8Bytes <= cap,
+            "大卷数临界分卷真实 UTF-8 字节数不得超出 maxVolumeBytes: cap=" + cap + ", part=" + v.part + ", actual=" + actualUtf8Bytes
+          );
+        }
+      });
+      assert.ok(hasMultiSessionVol, "临界上限场景应包含多会话分卷: cap=" + cap);
+      const reassembledLarge = largeVols.flatMap((v) => JSON.parse(v.content).sessions);
+      assert.deepEqual(
+        reassembledLarge,
+        largeSessions,
+        "大卷数分卷重组后的全部会话记录必须与输入逐项完全一致: cap=" + cap
+      );
+    }
 
     global.Buffer = OrigBuffer;
     const withBufVols = backup.splitExportVolumes(edgePayload, { maxVolumeBytes: 600, dateStr: "2026-12-29" });

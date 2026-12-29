@@ -88,13 +88,13 @@ function byteLength(str) {
   return bytes;
 }
 
-function countLines(str) {
-  var lines = 1;
+function countNewlines(str) {
+  var count = 0;
   var idx = -1;
   while ((idx = str.indexOf("\n", idx + 1)) !== -1) {
-    lines += 1;
+    count += 1;
   }
-  return lines;
+  return count;
 }
 
 function removeInactive() {
@@ -261,8 +261,6 @@ function splitExportVolumes(payload, options) {
   }
 
   var sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
-  var buckets = [];
-  var current = [];
 
   function buildChunkObj(chunkSessions, partIdx, totalParts) {
     return {
@@ -278,28 +276,68 @@ function splitExportVolumes(payload, options) {
     };
   }
 
-  var firstBaseBytes = byteLength(JSON.stringify(buildChunkObj([], 1, 99), null, 2));
-  var laterBaseBytes = byteLength(JSON.stringify(buildChunkObj([], 2, 99), null, 2));
-  var currentBytes = firstBaseBytes;
-
+  // 每条记录仅序列化一次：统计本身 UTF-8 字节数及内部换行后的 4 空格缩进开销
+  var itemBytesList = new Array(sessions.length);
   for (var i = 0; i < sessions.length; i++) {
     var rawItem = JSON.stringify(sessions[i], null, 2);
     if (rawItem === undefined) rawItem = "null";
-    var itemBytes = byteLength(rawItem) + countLines(rawItem) * 4;
-    var nextBytes = current.length === 0 ? currentBytes + itemBytes + 4 : currentBytes + itemBytes + 2;
-
-    if (current.length > 0 && nextBytes > maxBytes) {
-      buckets.push(current);
-      current = [sessions[i]];
-      var nextPartIdx = buckets.length + 1;
-      currentBytes = laterBaseBytes + (String(nextPartIdx).length - 1) + itemBytes + 4;
-    } else {
-      current.push(sessions[i]);
-      currentBytes = nextBytes;
-    }
+    itemBytesList[i] = byteLength(rawItem) + countNewlines(rawItem) * 4;
   }
-  if (current.length > 0 || buckets.length === 0) {
-    buckets.push(current);
+
+  // 以 1 位数 part / totalParts 计算空卷基准字节数，后续按实际位数精确补差
+  var firstBaseBytes1 = byteLength(JSON.stringify(buildChunkObj([], 1, 1), null, 2));
+  var laterBaseBytes1 = byteLength(JSON.stringify(buildChunkObj([], 2, 1), null, 2));
+
+  function packBuckets(totalDigits) {
+    var totalExtra = totalDigits - 1;
+    var totalPlaceholder = Math.pow(10, totalDigits) - 1;
+    var packed = [];
+    var current = [];
+    var currentBytes = firstBaseBytes1 + totalExtra;
+
+    for (var idx = 0; idx < sessions.length; idx++) {
+      var itemBytes = itemBytesList[idx];
+      // JSON.stringify(..., null, 2) 对 sessions 数组的格式化开销：
+      // - 首项将 "[]" 展开为 "[\n    " + item + "\n  ]"，相对 itemBytes 增加 5 + 3 = 8 字节；
+      // - 后续项前插入 ",\n    "，相对 itemBytes 增加 6 字节。
+      var nextBytes = current.length === 0 ? currentBytes + itemBytes + 8 : currentBytes + itemBytes + 6;
+      var overflow = current.length > 0 && nextBytes > maxBytes;
+
+      // 临界边界处用真实序列化长度兜底，确保多条记录分卷绝不超出 maxBytes
+      if (!overflow && current.length > 0 && maxBytes - nextBytes < 16) {
+        var partIdx = packed.length + 1;
+        var actualBytes = byteLength(
+          JSON.stringify(buildChunkObj(current.concat([sessions[idx]]), partIdx, totalPlaceholder), null, 2)
+        );
+        if (actualBytes > maxBytes) {
+          overflow = true;
+        } else {
+          nextBytes = actualBytes;
+        }
+      }
+
+      if (overflow) {
+        packed.push(current);
+        current = [sessions[idx]];
+        var nextPartIdx = packed.length + 1;
+        currentBytes = laterBaseBytes1 + (String(nextPartIdx).length - 1) + totalExtra + itemBytes + 8;
+      } else {
+        current.push(sessions[idx]);
+        currentBytes = nextBytes;
+      }
+    }
+    if (current.length > 0 || packed.length === 0) {
+      packed.push(current);
+    }
+    return packed;
+  }
+
+  // 动态按实际总卷数位数收敛（1 -> 2 -> 3...），避免 >=100 卷时 totalParts 位数估算偏小
+  var assumedTotalDigits = 1;
+  var buckets = packBuckets(assumedTotalDigits);
+  while (String(buckets.length).length > assumedTotalDigits) {
+    assumedTotalDigits = String(buckets.length).length;
+    buckets = packBuckets(assumedTotalDigits);
   }
 
   var total = buckets.length;
