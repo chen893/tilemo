@@ -120,7 +120,7 @@
 }
 
 .phase-pill.is-relax {
-  background: var(--relax);
+  background: var(--relax-btn);
   color: var(--on-accent-btn);
   border-color: transparent;
 }
@@ -181,7 +181,7 @@
   padding: 10rpx 32rpx;
   border-radius: 40rpx;
   background: var(--relax-soft);
-  color: var(--relax);
+  color: var(--relax-text);
   font-size: 28rpx;
   font-weight: 700;
 }

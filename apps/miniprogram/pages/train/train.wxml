@@ -2,21 +2,21 @@
   <view class="screen">
     <view class="train-banner" wx:if="{{accountStatus === 'idle'}}">
       <text class="train-banner-text">当前为本地体验模式，训练结束后不保存记录</text>
-      <text class="train-banner-link" bindtap="onOpenConsent">开启云端记录</text>
+      <view class="train-banner-link tap-inline" bindtap="onOpenConsent">开启云端记录</view>
     </view>
 
     <view class="train-banner" wx:elif="{{pendingOutboxCount > 0}}">
       <text class="train-banner-text">待提交训练 {{pendingOutboxCount}} 条，联网后自动提交</text>
-      <text class="train-banner-link" bindtap="onRetryOutbox">{{outboxSyncing ? '重试中…' : '手动重试'}}</text>
+      <view class="train-banner-link tap-inline" bindtap="onRetryOutbox">{{outboxSyncing ? '重试中…' : '手动重试'}}</view>
     </view>
 
     <view class="train-banner" wx:elif="{{lastSaveText}}">
       <text class="train-banner-text">{{lastSaveText}}</text>
-      <text
-        class="train-banner-link"
+      <view
+        class="train-banner-link tap-inline"
         wx:if="{{lastSaveState === 'queued_offline' || lastSaveState === 'save_failed'}}"
         bindtap="onRetryOutbox"
-      >{{outboxSyncing ? '重试中…' : '手动重试'}}</text>
+      >{{outboxSyncing ? '重试中…' : '手动重试'}}</view>
     </view>
 
     <view
@@ -54,7 +54,7 @@
       </view>
     </view>
 
-    <view class="guide-link" bindtap="onToggleGuide">{{showGuide ? '收起动作要领' : '第一次练？查看动作要领'}}</view>
+    <view class="guide-link tap-inline" bindtap="onToggleGuide">{{showGuide ? '收起动作要领' : '第一次练？查看动作要领'}}</view>
     <view class="guide-box" wx:if="{{showGuide}}">
       <view class="guide-line">呼气时轻轻向上收紧，保持腹部与臀部自然放松；吸气时完全放松，不必屏气，跟着节拍走即可。</view>
     </view>

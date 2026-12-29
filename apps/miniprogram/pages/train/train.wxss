@@ -1,6 +1,7 @@
 .guide-link {
+  display: flex;
+  width: 100%;
   margin-top: 8rpx;
-  padding: 20rpx 0;
   text-align: center;
   font-size: 26rpx;
   color: var(--text-3);
@@ -75,9 +76,9 @@
   padding: 4rpx 16rpx;
   border: 2rpx solid var(--accent);
   border-radius: 40rpx;
-  font-size: 22rpx;
+  font-size: 24rpx;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .plan-desc {
@@ -104,7 +105,7 @@
 }
 
 .metric-label {
-  font-size: 22rpx;
+  font-size: 24rpx;
   color: var(--text-2);
 }
 
@@ -125,7 +126,7 @@
 .plan-go {
   font-size: 28rpx;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .train-banner {
@@ -148,7 +149,7 @@
 .train-banner-link {
   font-size: 24rpx;
   font-weight: 700;
-  color: var(--accent);
-  margin-left: 16rpx;
+  color: var(--accent-text);
+  margin: -20rpx -16rpx -20rpx 0;
   flex-shrink: 0;
 }

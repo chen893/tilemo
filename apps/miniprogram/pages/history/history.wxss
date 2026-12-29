@@ -6,10 +6,8 @@
 }
 
 .month-nav {
-  width: 76rpx;
-  height: 76rpx;
-  line-height: 70rpx;
-  text-align: center;
+  width: 88rpx;
+  height: 88rpx;
   font-size: 40rpx;
   color: var(--text-2);
   border-radius: 50%;
@@ -46,7 +44,7 @@
 
 .cal-cell {
   width: 14.2857%;
-  height: 94rpx;
+  height: 100rpx;
   padding: 8rpx;
   box-sizing: border-box;
 }
@@ -84,11 +82,15 @@
 }
 
 .cal-cnt {
-  font-size: 18rpx;
+  font-size: 24rpx;
   font-weight: 600;
   color: var(--text-2);
   line-height: 1.2;
   margin-top: 2rpx;
+}
+
+.cal-box.lv-2 .cal-cnt {
+  color: var(--text);
 }
 
 /* lv-3 深红底高对比文字，彻底解决红底深字糊成一团 */
@@ -168,7 +170,7 @@
 }
 
 .session-state.is-done {
-  color: var(--relax);
+  color: var(--relax-text);
 }
 
 .empty-row {
@@ -248,7 +250,9 @@
 .pending-link {
   font-size: 24rpx;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
+  margin: -16rpx -16rpx -12rpx 0;
+  flex-shrink: 0;
 }
 
 .pending-item {
@@ -273,23 +277,23 @@
 
 .pending-sub {
   margin-top: 6rpx;
-  font-size: 22rpx;
+  font-size: 24rpx;
   color: var(--text-3);
 }
 
 .pending-err {
   margin-top: 4rpx;
-  font-size: 22rpx;
-  color: var(--danger);
+  font-size: 24rpx;
+  color: var(--danger-text);
 }
 
 .pending-retry {
-  padding: 10rpx 24rpx;
-  border-radius: 32rpx;
+  padding: 0 28rpx;
+  border-radius: 44rpx;
   border: 2rpx solid var(--accent);
   font-size: 24rpx;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
   flex-shrink: 0;
 }
 
@@ -305,15 +309,16 @@
 
 .inline-banner-text {
   font-size: 24rpx;
-  color: var(--danger);
+  color: var(--danger-text);
   flex: 1;
 }
 
 .inline-banner-link {
   font-size: 24rpx;
   font-weight: 700;
-  color: var(--accent);
-  margin-left: 16rpx;
+  color: var(--accent-text);
+  margin: -16rpx -16rpx -16rpx 0;
+  flex-shrink: 0;
 }
 
 .group-subhead {
@@ -324,11 +329,12 @@
 }
 
 .load-more {
+  display: flex;
+  width: 100%;
   margin-top: 24rpx;
-  padding: 18rpx 0;
   text-align: center;
   font-size: 26rpx;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
   border-top: 2rpx solid var(--rule);
 }

@@ -37,10 +37,9 @@
 }
 
 .consent-close {
-  width: 64rpx;
-  height: 64rpx;
-  line-height: 60rpx;
-  text-align: center;
+  width: 88rpx;
+  height: 88rpx;
+  margin: -12rpx -20rpx -12rpx 0;
   font-size: 44rpx;
   color: var(--text-3);
 }
@@ -77,17 +76,17 @@
 }
 
 .consent-detail-ver {
-  font-size: 22rpx;
+  font-size: 24rpx;
   color: var(--text-3);
   margin-bottom: 14rpx;
 }
 
 .consent-detail-link {
-  display: inline-block;
+  justify-content: flex-start;
+  margin-left: -16rpx;
   font-size: 26rpx;
   font-weight: 600;
-  color: var(--accent);
-  padding: 12rpx 0 20rpx;
+  color: var(--accent-text);
 }
 
 .consent-check-row {
@@ -130,7 +129,7 @@
 .consent-error {
   margin-top: 8rpx;
   font-size: 24rpx;
-  color: var(--danger);
+  color: var(--danger-text);
   line-height: 1.5;
 }
 

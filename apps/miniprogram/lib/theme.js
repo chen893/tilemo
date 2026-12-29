@@ -47,7 +47,7 @@ function paintChrome(mode) {
   try {
     wx.setTabBarStyle({
       color: mode === "dark" ? "#B5A595" : "#6F5F50",
-      selectedColor: mode === "dark" ? "#FF6B5E" : "#C8402E",
+      selectedColor: mode === "dark" ? "#FF6B5E" : "#B33222",
       // tabBar 底色用 paper-soft（移动端 tabbar backgroundColor 同此）
       backgroundColor: mode === "dark" ? "#2A201A" : "#F3E8DC",
       borderStyle: mode === "dark" ? "black" : "white",

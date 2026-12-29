@@ -22,10 +22,14 @@ page {
   --accent-hot: #d63a2e;
   --accent-soft: #f4b4a8;
   --accent-btn: #c8402e;
+  --accent-text: #b33222;
   --on-accent-btn: #ffffff;
   --relax: #6c8b6a;
+  --relax-text: #486946;
+  --relax-btn: #486946;
   --relax-soft: #dce6d8;
   --danger: #c83328;
+  --danger-text: #b0261c;
   --success: #c8402e;
   --heat-1: #f0dcc9;
   --heat-2: #e8b59a;
@@ -53,10 +57,14 @@ page {
   --accent-hot: #ff8270;
   --accent-soft: #8a4538;
   --accent-btn: #ff6b5e;
+  --accent-text: #ff6b5e;
   --on-accent-btn: #1f1814;
   --relax: #8fb08a;
+  --relax-text: #8fb08a;
+  --relax-btn: #8fb08a;
   --relax-soft: #2f3e2e;
   --danger: #ff7b70;
+  --danger-text: #ff7b70;
   --success: #f26b5f;
   --heat-1: #3d2e24;
   --heat-2: #6b4234;
@@ -70,7 +78,7 @@ page {
 
 /* ---------- 文本 ---------- */
 .eyebrow {
-  font-size: 22rpx;
+  font-size: 24rpx;
   letter-spacing: 2rpx;
   color: var(--text-3);
 }
@@ -109,7 +117,26 @@ page {
 }
 
 .danger {
-  color: var(--danger);
+  color: var(--danger-text);
+}
+
+/* ---------- 触控热区辅助类（最小 88rpx / 44pt） ---------- */
+.tap-inline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 88rpx;
+  padding: 0 16rpx;
+  box-sizing: border-box;
+}
+
+.tap-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 88rpx;
+  min-height: 88rpx;
+  box-sizing: border-box;
 }
 
 /* ---------- 容器 ---------- */
