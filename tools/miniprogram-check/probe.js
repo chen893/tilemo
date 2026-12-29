@@ -147,7 +147,12 @@ probe("设备偏好重置与缓存清理不破坏云端状态", async () => {
   results.push("     重置后 sound=true theme=system，云端 dailyGoalGroups=5 保留");
 });
 
-// G. 记录页：未来月边界拦截、切上月引导、点空日与回到今天
+async function flushAsyncTasks() {
+  await Promise.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+}
+
+// G. 记录页：未来月边界拦截、切上月引导、点空日、跨设备云端月统计与过期日详情回调保护
 probe("记录页未来月边界、空日与回到今天", async () => {
   const { bridge, device } = await createActiveProbeDevice("probe_g", "openid_probe_g", 3);
   const inst = device.makePage("pages/history/history.js", () =>
@@ -155,16 +160,20 @@ probe("记录页未来月边界、空日与回到今天", async () => {
   );
   inst.onLoad();
   inst.onShow();
+  await flushAsyncTasks();
+
   const initialLabel = inst.data.cursorLabel;
   assert.equal(inst.data.isCurrentMonth, true, "默认应处于当前月");
   assert.equal(inst.data.showJumpToday, false, "当前月选中今天时不应显示回到今天");
   const logsBeforeNext = bridge.logs.length;
   inst.onNextMonth();
+  await flushAsyncTasks();
   assert.equal(inst.data.cursorLabel, initialLabel, "当前月点击下月不得翻入未来月份");
   assert.equal(bridge.logs.length, logsBeforeNext, "当前月点击下月不得触发额外云端请求");
 
   const logsBeforePrev = bridge.logs.length;
   inst.onPrevMonth();
+  await flushAsyncTasks();
   assert.notEqual(inst.data.cursorLabel, initialLabel, "点击上月应切换到上一月");
   assert.equal(inst.data.isCurrentMonth, false, "切到上月后 isCurrentMonth 应为 false");
   assert.equal(inst.data.showJumpToday, true, "切到上月后应显示回到今天按钮");
@@ -180,17 +189,107 @@ probe("记录页未来月边界、空日与回到今天", async () => {
   const cells = inst.data.cells || [];
   const firstReal = cells.find((c) => !c.empty);
   inst.onTapDay({ currentTarget: { dataset: { key: firstReal.key } } });
+  await flushAsyncTasks();
   assert.ok(inst.data.detail, "历史月点日期应有 detail");
   assert.equal(inst.data.detail.count, 0, "空日不应有记录");
   assert.equal(inst.data.showGoTrain, false, "非今天不应出现「去训练」入口");
 
   inst.onJumpToday();
+  await flushAsyncTasks();
+  const todayKey = device.core.todayKey();
+  const expectedTodayLabel = todayKey.replace(/-/g, ".").slice(5) + " · 今天";
   assert.equal(inst.data.cursorLabel, initialLabel, "点击回到今天应返回当前月");
   assert.equal(inst.data.isCurrentMonth, true, "回到今天后 isCurrentMonth 应为 true");
-  assert.equal(inst.data.selectedKey, device.core.todayKey(), "回到今天后应选中今日");
+  assert.equal(inst.data.selectedKey, todayKey, "回到今天后应选中今日");
   assert.equal(inst.data.showJumpToday, false, "回到今天后应隐藏回到今天按钮");
   assert.ok(inst.data.detail, "回到今天后应展示今日明细");
+  assert.equal(inst.data.detail.label, expectedTodayLabel, "回到今天后 detail 应明确对应今日");
   inst.onUnload();
+
+  // G2. 跨设备纯云端记录：设备 B 在上月写入云端记录，设备 A 切到上月应从 monthCache 正确统计活跃天数
+  const crossBridge = createCloudBridge();
+  const deviceB = crossBridge.createDevice("probe_g_dev_b", { openId: "openid_probe_g_cross" });
+  const openB = await deviceB.appStore.openAccount({ consented: true });
+  assert.equal(openB.ok, true);
+  const nowParts = deviceB.core.todayKey().split("-");
+  const prevMonthDate = new Date(Number(nowParts[0]), Number(nowParts[1]) - 2, 15, 12, 0, 0);
+  const offsetMin = deviceB.core.getLocalOffsetMin(prevMonthDate);
+  const prevDayKey = deviceB.core.computeDayKey(prevMonthDate.getTime(), offsetMin);
+  const submitB = await deviceB.appStore.submitSession({
+    sessionId: "ses_probe_g_cross_prev_month",
+    planId: "plan_beginner",
+    planVersion: 1,
+    endedAtMs: prevMonthDate.getTime(),
+    offsetMin,
+    completedReps: 10,
+    durationSec: 60,
+    finished: true
+  });
+  assert.equal(submitB.ok, true);
+
+  const deviceA = crossBridge.createDevice("probe_g_dev_a", { openId: "openid_probe_g_cross" });
+  const resumeA = await deviceA.appStore.resumeAccount({ autoFlush: false });
+  assert.equal(resumeA.ok, true);
+  const instA = deviceA.makePage("pages/history/history.js", () =>
+    deviceA.makeComponent("components/player/player.js")
+  );
+  instA.onLoad();
+  instA.onShow();
+  await flushAsyncTasks();
+  instA.onPrevMonth();
+  await flushAsyncTasks();
+  assert.equal(instA.data.monthActiveDays, 1, "跨设备纯云端记录应计入 monthActiveDays");
+  const cloudCell = (instA.data.cells || []).find((c) => c.key === prevDayKey);
+  assert.ok(cloudCell && cloudCell.doneCount === 1 && cloudCell.level > 0, "跨设备纯云端记录应点亮热力格");
+
+  // G3. 过期 fetchDayDetail 异步回调保护：从旧日跳转到今天后，旧请求延迟报错不得污染今日状态
+  const rawLoadDay = deviceA.appStore.loadDay.bind(deviceA.appStore);
+  let resolveOldDay = null;
+  let resolveToday = null;
+  const todayKeyA = deviceA.core.todayKey();
+  deviceA.appStore.loadDay = (dayKey, params, opts) => {
+    if (dayKey === prevDayKey) {
+      return new Promise((resolve) => {
+        resolveOldDay = resolve;
+      });
+    }
+    if (dayKey === todayKeyA) {
+      return new Promise((resolve) => {
+        resolveToday = resolve;
+      });
+    }
+    return rawLoadDay(dayKey, params, opts);
+  };
+  try {
+    instA.onTapDay({ currentTarget: { dataset: { key: prevDayKey } } });
+    assert.equal(instA.data.dayLoading, true, "点击旧日应进入加载态");
+    instA.onJumpToday();
+    assert.equal(instA.data.selectedKey, todayKeyA, "跳转到今天后 selectedKey 应立即更新为今日");
+    assert.equal(instA.data.dayLoading, true, "今日明细请求在途时 dayLoading 应保持为 true");
+    resolveOldDay({ ok: false, error: { code: "TEMPORARY", message: "旧日明细超时" } });
+    await flushAsyncTasks();
+    assert.equal(instA.data.dayError, "", "旧日延迟报错不得污染今日 dayError");
+    assert.equal(instA.data.dayLoading, true, "旧日延迟报错不得提前清除今日 dayLoading");
+    resolveToday({
+      ok: true,
+      data: {
+        day: { dayKey: todayKeyA, goalGroups: 3, completedCount: 0, partialCount: 0, revision: 1 },
+        items: [],
+        nextCursor: null
+      }
+    });
+    await flushAsyncTasks();
+    assert.equal(instA.data.dayLoading, false, "今日明细完成后应清除 dayLoading");
+    assert.equal(instA.data.dayError, "", "今日明细完成后 dayError 应为空");
+    assert.equal(
+      instA.data.detail.label,
+      todayKeyA.replace(/-/g, ".").slice(5) + " · 今天",
+      "今日明细完成后 detail 应保持对应今日"
+    );
+  } finally {
+    deviceA.appStore.loadDay = rawLoadDay;
+    instA.onUnload();
+  }
 });
 
 // H. 反馈能力不可用时训练必须照常推进（H5 预览 wx.vibrateShort 直接抛错）
