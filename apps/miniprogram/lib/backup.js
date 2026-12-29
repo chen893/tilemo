@@ -61,8 +61,40 @@ function byteLength(str) {
   if (typeof Buffer !== "undefined" && typeof Buffer.byteLength === "function") {
     return Buffer.byteLength(str, "utf8");
   }
-  // 小程序 JS 运行时无 Node Buffer，使用 UTF-8 编码估算精确字节数
-  return encodeURIComponent(str).replace(/%[A-F\d]{2}/g, "U").length;
+  // 小程序 JS 运行时无 Node Buffer，按 UTF-16 码元循环精确计算 UTF-8 字节数（零分配）
+  var bytes = 0;
+  var len = str.length;
+  for (var i = 0; i < len; i++) {
+    var code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < len) {
+        var next = str.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+          continue;
+        }
+      }
+      // 孤立高代理按 UTF-8 替换字符 U+FFFD 计 3 字节，不抛 URIError
+      bytes += 3;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+function countLines(str) {
+  var lines = 1;
+  var idx = -1;
+  while ((idx = str.indexOf("\n", idx + 1)) !== -1) {
+    lines += 1;
+  }
+  return lines;
 }
 
 function removeInactive() {
@@ -183,16 +215,17 @@ function fetchFullCloudExport(container, options) {
         return fetchNext(data.nextCursor);
       }
 
-      var payload = stripSensitive({
+      var fallbackState = !accountPrefs || !summary ? container.getState() : null;
+      var payload = {
         formatVersion: 1,
         schema: "tilemo.wx.cloud.export.v1",
         exportedAt: exportedAt || new Date().toISOString(),
         snapshotRevision: snapshotRevision || 0,
-        preferences: accountPrefs || container.getState().preferences,
-        summary: summary || container.getState().summary,
+        preferences: accountPrefs || stripSensitive(fallbackState && fallbackState.preferences),
+        summary: summary || stripSensitive(fallbackState && fallbackState.summary),
         dailyStats: dailyStatsList,
         sessions: allSessions
-      });
+      };
 
       return {
         ok: true,
@@ -245,14 +278,24 @@ function splitExportVolumes(payload, options) {
     };
   }
 
+  var firstBaseBytes = byteLength(JSON.stringify(buildChunkObj([], 1, 99), null, 2));
+  var laterBaseBytes = byteLength(JSON.stringify(buildChunkObj([], 2, 99), null, 2));
+  var currentBytes = firstBaseBytes;
+
   for (var i = 0; i < sessions.length; i++) {
-    var candidate = current.concat([sessions[i]]);
-    var testStr = JSON.stringify(buildChunkObj(candidate, buckets.length + 1, 99), null, 2);
-    if (current.length > 0 && byteLength(testStr) > maxBytes) {
+    var rawItem = JSON.stringify(sessions[i], null, 2);
+    if (rawItem === undefined) rawItem = "null";
+    var itemBytes = byteLength(rawItem) + countLines(rawItem) * 4;
+    var nextBytes = current.length === 0 ? currentBytes + itemBytes + 4 : currentBytes + itemBytes + 2;
+
+    if (current.length > 0 && nextBytes > maxBytes) {
       buckets.push(current);
       current = [sessions[i]];
+      var nextPartIdx = buckets.length + 1;
+      currentBytes = laterBaseBytes + (String(nextPartIdx).length - 1) + itemBytes + 4;
     } else {
-      current = candidate;
+      current.push(sessions[i]);
+      currentBytes = nextBytes;
     }
   }
   if (current.length > 0 || buckets.length === 0) {
@@ -445,6 +488,7 @@ module.exports = {
   removeInactive: removeInactive,
   removePaths: removePaths,
   stripSensitive: stripSensitive,
+  byteLength: byteLength,
   fetchFullCloudExport: fetchFullCloudExport,
   splitExportVolumes: splitExportVolumes,
   shareSingleVolume: shareSingleVolume,

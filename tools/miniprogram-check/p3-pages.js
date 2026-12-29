@@ -787,6 +787,104 @@ test("T10 多页分页导出快照一致性、待提交分流、分卷与发送/
   assert.ok(volumes.length >= 2, "超过单卷上限时应自动分卷");
   assert.ok(volumes[0].fileName.includes("-part1-of-" + volumes.length));
 
+  // 验证无 Buffer 环境下 UTF-8 字节计数与 Buffer.byteLength 完全一致（ASCII / 2字节 / CJK / Emoji / 孤立代理对）
+  const OrigBuffer = global.Buffer;
+  const utf8Samples = [
+    "",
+    "hello-world-123",
+    "café naïve résumé",
+    "提了么中文记录统计",
+    "训练完成🎉🔥🐼👍",
+    "孤立高代理\uD800与低代理\uDC00与混合\uD800\uD83D\uDE00"
+  ];
+  const expectedByteLengths = utf8Samples.map((s) => OrigBuffer.byteLength(s, "utf8"));
+  try {
+    global.Buffer = undefined;
+    for (let sIdx = 0; sIdx < utf8Samples.length; sIdx++) {
+      assert.equal(
+        backup.byteLength(utf8Samples[sIdx]),
+        expectedByteLengths[sIdx],
+        "无 Buffer 时 byteLength 必须与 Buffer.byteLength 一致: sample#" + sIdx
+      );
+    }
+
+    // 验证无 Buffer 时分卷结果与有 Buffer 时完全一致，并覆盖 >=10 卷多位数页码、超限单条与 undefined 条目
+    const edgeSessions = [];
+    for (let k = 0; k < 14; k++) {
+      edgeSessions.push({
+        sessionId: "ses_edge_" + k,
+        note: "中文记录🎉_" + "x".repeat(k === 5 ? 700 : 120),
+        completedReps: 10
+      });
+    }
+    edgeSessions.splice(3, 0, undefined);
+    const edgePayload = {
+      formatVersion: 1,
+      schema: "tilemo.wx.cloud.export.v1",
+      exportedAt: "2026-12-29T00:00:00.000Z",
+      snapshotRevision: 7,
+      preferences: { dailyGoalGroups: 3 },
+      summary: { totalSessions: 14 },
+      dailyStats: [{ dayKey: "2026-12-29", completedSessions: 3 }],
+      sessions: edgeSessions
+    };
+    const noBufVols = backup.splitExportVolumes(edgePayload, { maxVolumeBytes: 600, dateStr: "2026-12-29" });
+    assert.ok(noBufVols.length >= 10, "应触发 10 卷以上以覆盖多位数 part 字节偏移");
+    assert.equal(
+      noBufVols.reduce((sum, v) => sum + v.sessionsCount, 0),
+      edgeSessions.length,
+      "分卷后总记录数必须守恒"
+    );
+    noBufVols.forEach((v, idx) => {
+      const parsed = JSON.parse(v.content);
+      assert.equal(parsed.volume.part, idx + 1);
+      assert.equal(parsed.volume.totalParts, noBufVols.length);
+      if (v.sessionsCount > 1) {
+        assert.ok(backup.byteLength(v.content) <= 600, "多条记录卷不得超出 maxVolumeBytes");
+      }
+    });
+    const mergedSessions = noBufVols.flatMap((v) => JSON.parse(v.content).sessions);
+    assert.equal(mergedSessions[3], null, "undefined session 条目应按 JSON 数组语义序列化为 null");
+
+    global.Buffer = OrigBuffer;
+    const withBufVols = backup.splitExportVolumes(edgePayload, { maxVolumeBytes: 600, dateStr: "2026-12-29" });
+    assert.deepEqual(
+      noBufVols.map((v) => ({ part: v.part, sessionsCount: v.sessionsCount, content: v.content })),
+      withBufVols.map((v) => ({ part: v.part, sessionsCount: v.sessionsCount, content: v.content })),
+      "无 Buffer 与有 Buffer 环境下分卷边界与输出内容必须完全一致"
+    );
+  } finally {
+    global.Buffer = OrigBuffer;
+  }
+
+  // 验证 fetchFullCloudExport 回退使用 container.getState().preferences / summary 时同样剥离敏感字段
+  const fallbackContainer = {
+    isCloudRecordingEnabled: () => true,
+    exportCloudData: () =>
+      Promise.resolve({
+        ok: true,
+        data: {
+          snapshotRevision: 9,
+          exportedAt: "2026-12-29T00:00:00.000Z",
+          sessions: [{ sessionId: "s1", openId: "leak_s", completedReps: 5 }],
+          dailyStats: [{ dayKey: "2026-12-29", userId: "leak_d", completedSessions: 1 }]
+        }
+      }),
+    getState: () => ({
+      preferences: { dailyGoalGroups: 4, openId: "leak_pref", accessToken: "tok_pref" },
+      summary: { totalSessions: 1, userId: "leak_sum", secret: "sec_sum" }
+    })
+  };
+  const fallbackRes = await backup.fetchFullCloudExport(fallbackContainer);
+  assert.equal(fallbackRes.ok, true);
+  const fallbackJson = JSON.stringify(fallbackRes.payload);
+  assert.ok(!fallbackJson.includes("openId"), "回退 preferences 严禁泄漏 openId");
+  assert.ok(!fallbackJson.includes("accessToken"), "回退 preferences 严禁泄漏 accessToken");
+  assert.ok(!fallbackJson.includes("userId"), "回退 summary 严禁泄漏 userId");
+  assert.ok(!fallbackJson.includes("secret"), "回退 summary 严禁泄漏 secret");
+  assert.equal(fallbackRes.payload.preferences.dailyGoalGroups, 4);
+  assert.equal(fallbackRes.payload.summary.totalSessions, 1);
+
   // 验证存在待提交项时的提示分流（先重试提交 vs 仅导出已确认云端记录）
   cloud.state.offline = true;
   await appStore.submitSession({
