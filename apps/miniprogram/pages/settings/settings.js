@@ -10,6 +10,7 @@
 
 var backup = require("../../lib/backup");
 var core = require("../../lib/core");
+var audio = require("../../lib/audio");
 var appStore = require("../../utils/app-store");
 var theme = require("../../lib/theme");
 var privacy = require("../../lib/privacy");
@@ -319,7 +320,13 @@ Page({
   },
 
   onToggleSound: function () {
-    this.saveDevicePrefs({ sound: !this.data.sound });
+    var nextSound = !this.data.sound;
+    this.saveDevicePrefs({ sound: nextSound });
+    if (nextSound) {
+      audio.play("toggle_soft", { enabled: true });
+    } else {
+      audio.stopAll();
+    }
   },
 
   onToggleHaptics: function () {
