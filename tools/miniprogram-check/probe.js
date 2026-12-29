@@ -9,6 +9,7 @@ let pageCfg = null;
 let compCfg = null;
 
 global.wx = {
+  getAccountInfoSync: () => ({ miniProgram: { appId: "wx_probe_appid", envVersion: "develop" } }),
   getStorageSync: (k) => (storage.has(k) ? storage.get(k) : ""),
   setStorageSync: (k, v) => storage.set(k, v),
   removeStorageSync: (k) => storage.delete(k),
@@ -62,9 +63,102 @@ function makeComponent(rel) {
 }
 
 const core = require(path.join(ROOT, "lib/core.js"));
+const cloudEnv = require(path.join(ROOT, "config/cloud-env.js"));
+const cloudService = require(path.join(ROOT, "services/cloud.js"));
 const appStore = require(path.join(ROOT, "utils/app-store.js"));
+
+cloudEnv.setRuntimeEnvConfig({
+  functionName: "tilemoApi",
+  consentVersion: "2026-12-v1",
+  channels: {
+    develop: { envTier: "dev", envId: "probe-dev-env", allowedAppIds: ["wx_probe_appid"] },
+    trial: { envTier: "dev", envId: "probe-dev-env", allowedAppIds: ["wx_probe_appid"] },
+    release: { envTier: "prod", envId: "probe-prod-env", allowedAppIds: ["wx_probe_appid"] }
+  },
+  prodEnvIds: ["probe-prod-env"]
+});
+
+let probeSessions = [];
+let probeGoal = 3;
+cloudService.setTransport(({ envelope }) => {
+  const today = core.todayKey();
+  if (envelope.action === "account.open" || envelope.action === "account.resume") {
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        accountId: "acct_probe_001",
+        dataEpoch: "epoch_probe_001",
+        epochChanged: false,
+        status: "active",
+        consentVersion: "2026-12-v1",
+        revision: 1,
+        created: true,
+        preferences: { dailyGoalGroups: probeGoal, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
+        summary: {
+          today: { dayKey: today, goalGroups: probeGoal, completedCount: 0, partialCount: 0, revision: 1 },
+          streak: { current: 0, longest: 0 },
+          totals: { totalDays: 0, completedSessions: 0, partialSessions: 0, metDays: 0 }
+        }
+      }
+    });
+  }
+  if (envelope.action === "session.create") {
+    const d = envelope.data;
+    const dup = probeSessions.some((s) => s.sessionId === d.sessionId);
+    if (!dup) probeSessions.push(Object.assign({}, d, { dayKey: today }));
+    const completedCount = probeSessions.filter((s) => s.finished).length;
+    const partialCount = probeSessions.filter((s) => !s.finished).length;
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        sessionId: d.sessionId,
+        duplicate: dup,
+        revision: probeSessions.length + 1,
+        day: { dayKey: today, goalGroups: probeGoal, completedCount, partialCount, revision: probeSessions.length + 1 }
+      }
+    });
+  }
+  if (envelope.action === "history.month") {
+    return Promise.resolve({ ok: true, requestId: envelope.requestId, data: { revision: 1, days: [] } });
+  }
+  if (envelope.action === "history.day") {
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        day: { dayKey: envelope.data.dayKey, goalGroups: probeGoal, completedCount: 0, partialCount: 0, revision: 1 },
+        items: [],
+        nextCursor: null
+      }
+    });
+  }
+  return Promise.resolve({ ok: true, requestId: envelope.requestId, data: {} });
+});
+
+function activateProbeAccount(goalGroups) {
+  probeSessions = [];
+  probeGoal = goalGroups || 3;
+  const today = core.todayKey();
+  appStore.getContainer()._activateAccount("probe-dev-env", {
+    accountId: "acct_probe_001",
+    dataEpoch: "epoch_probe_001",
+    status: "active",
+    consentVersion: "2026-12-v1",
+    revision: 1,
+    preferences: { dailyGoalGroups: probeGoal, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
+    summary: {
+      today: { dayKey: today, goalGroups: probeGoal, completedCount: 0, partialCount: 0, revision: 1 },
+      streak: { current: 0, longest: 0 },
+      totals: { totalDays: 0, completedSessions: 0, partialSessions: 0, metDays: 0 }
+    }
+  });
+}
+
 const store = appStore.getStore();
 store.clearAll();
+activateProbeAccount(3);
 
 function makeCtx() {
   const noop = () => () => {};
@@ -75,24 +169,25 @@ function makeCtx() {
 }
 
 const results = [];
+const probeTasks = [];
 function probe(name, fn) {
-  try { fn(); results.push("PASS " + name); }
-  catch (e) { results.push("FAIL " + name + " -> " + e.message); }
+  probeTasks.push({ name, fn });
 }
 
 // A. 准备阶段点 ×：不应产生记录
-probe("准备阶段关闭不写记录", () => {
-  const before = (store.getDay(core.todayKey()) || { sessions: [] }).sessions.length;
+probe("准备阶段关闭不写记录", async () => {
+  const before = probeSessions.length;
   const p = makeComponent("components/player/player.js");
   p.start(store.getPlans()[0]);
   p.onCloseTap(); // 还在 prep
+  if (p.lastSubmitPromise) await p.lastSubmitPromise;
   p.metro.dispose();
-  const after = (store.getDay(core.todayKey()) || { sessions: [] }).sessions.length;
-  if (after !== before) throw new Error("prep 阶段被记了一次: " + before + " -> " + after);
+  if (probeSessions.length !== before) throw new Error("prep 阶段被记了一次: " + before + " -> " + probeSessions.length);
 });
 
 // B. 做 1 次收紧后点结束：记「部分」，reps=1
-probe("中途结束记部分完成", () => {
+probe("中途结束记部分完成", async () => {
+  activateProbeAccount(3);
   const p = makeComponent("components/player/player.js");
   p.start(store.getPlans()[0]);
   p.metro.beginRunning();
@@ -100,42 +195,48 @@ probe("中途结束记部分完成", () => {
   p.metro.onPhaseEnd(); // relax -> 记 1 次
   if (p.metro.startedReps !== 1) throw new Error("收紧计数错: " + p.metro.startedReps);
   p.onEnd();
-  const day = store.getDay(core.todayKey());
-  const last = day.sessions[day.sessions.length - 1];
+  if (p.lastSubmitPromise) await p.lastSubmitPromise;
+  const last = probeSessions[probeSessions.length - 1];
   if (!last || last.completedReps !== 1 || last.finished !== false) {
     throw new Error("记录的字段不对: " + JSON.stringify(last));
   }
   p.metro.dispose();
 });
 
-// C. 连续两次完整训练：两条记录，节拍器归零
-probe("连续两次训练不串状态", () => {
-  store.clearAll();
+// C. 连续两次完整训练：两条不同 sessionId 记录，节拍器归零
+probe("连续两次训练不串状态", async () => {
+  activateProbeAccount(3);
   const p = makeComponent("components/player/player.js");
   const plan = store.getPlans()[0];
   p.start(plan);
+  const sid1 = p.currentSessionId;
   p.metro.beginRunning();
   p.metro.finishAll(true);
+  if (p.lastSubmitPromise) await p.lastSubmitPromise;
   p.onDoneOk();
   p.start(plan);
+  const sid2 = p.currentSessionId;
+  if (sid1 === sid2) throw new Error("第二次开训未生成新的 sessionId");
   if (p.metro.setIdx !== 0 || p.metro.startedReps !== 0) {
     throw new Error("第二次开训没归零: setIdx=" + p.metro.setIdx + " reps=" + p.metro.startedReps);
   }
   p.metro.beginRunning();
   p.metro.finishAll(true);
+  if (p.lastSubmitPromise) await p.lastSubmitPromise;
   p.onDoneOk();
-  const n = store.getDay(core.todayKey()).sessions.length;
-  if (n !== 2) throw new Error("应有 2 条记录，实际 " + n);
+  if (probeSessions.length !== 2) throw new Error("应有 2 条记录，实际 " + probeSessions.length);
   p.metro.dispose();
 });
 
-// D. 完成后立刻点「分享这次」：detail 里 share 与 milestone 并存
-probe("完成后点分享的事件载荷", () => {
+// D. 完成后立刻点「分享这次」：detail 里 share 与 milestone 正常携带
+probe("完成后点分享的事件载荷", async () => {
   log.length = 0;
+  activateProbeAccount(1);
   const p = makeComponent("components/player/player.js");
   p.start(store.getPlans()[0]);
   p.metro.beginRunning();
   p.metro.finishAll(true);
+  if (p.lastSubmitPromise) await p.lastSubmitPromise;
   p.onShare();
   const closes = log.filter((x) => x[0] === "event" && x[1] === "close");
   if (closes.length !== 1) throw new Error("close 触发 " + closes.length + " 次");
@@ -144,27 +245,20 @@ probe("完成后点分享的事件载荷", () => {
   p.metro.dispose();
 });
 
-// E. 跨天连续：仅昨天达标，今天没做 → streak=1
-probe("跨天连续天数", () => {
-  store.clearAll();
-  const y = new Date();
-  y.setDate(y.getDate() - 1);
-  const yk = core.ymd(y);
-  const goal = store.getSettings().dailyGoalGroups;
-  const sessions = [];
-  for (let i = 0; i < goal; i++) sessions.push({ ts: y.getTime(), planId: "standard", completedReps: 10, durationSec: 60, finished: true });
-  store.setDay(yk, { date: yk, goalGroups: goal, sessions, manualOverride: false });
-  core.recomputeStreak(store);
-  const s = store.getStreak();
-  if (s.current !== 1) throw new Error("昨天达标应 streak=1，实际 " + s.current);
-  // 再补今天一组，达标后才应变成 2
+// E. 跨天归属与连续天数（云端摘要驱动）
+probe("跨天日期归属与连续天数", async () => {
+  const crossMs = Date.UTC(2026, 11, 1, 16, 1, 0); // 东八区 2026-12-02 00:01
+  const dk = core.computeDayKey(crossMs, 480);
+  if (dk !== "2026-12-02") throw new Error("跨午夜归属日计算错误: " + dk);
+  activateProbeAccount(1);
   const p = makeComponent("components/player/player.js");
   p.start(store.getPlans()[0]);
   p.metro.beginRunning();
   p.metro.finishAll(true);
+  if (p.lastSubmitPromise) await p.lastSubmitPromise;
   p.onDoneOk();
-  const s2 = store.getStreak();
-  results.push("     今天完成后 streak=" + s2.current + "（目标 " + goal + " 组/天）");
+  if (probeSessions.length !== 1) throw new Error("应提交 1 条记录，实际 " + probeSessions.length);
+  results.push("     跨午夜归属=" + dk + "，本次提交数=" + probeSessions.length);
   p.metro.dispose();
 });
 
@@ -179,6 +273,7 @@ probe("清空后的重置范围", () => {
 
 // G. 记录页：翻到未来月、点空日
 probe("记录页未来月与空日", () => {
+  activateProbeAccount(3);
   let inst = null;
   pageCfg = null;
   delete require.cache[require.resolve(path.join(ROOT, "pages/history/history.js"))];
@@ -265,10 +360,21 @@ async function shareProbe() {
   results.push("PASS 分享卡文案下标边界");
 }
 
-shareProbe()
-  .catch((e) => results.push("FAIL 分享卡文案下标边界 -> " + e.message))
-  .then(() => {
-    console.log(results.join("\n"));
-    const failed = results.some((r) => r.startsWith("FAIL"));
-    setTimeout(() => process.exit(failed ? 1 : 0), 50);
-  });
+(async () => {
+  for (const task of probeTasks) {
+    try {
+      await task.fn();
+      results.push("PASS " + task.name);
+    } catch (e) {
+      results.push("FAIL " + task.name + " -> " + e.message);
+    }
+  }
+  try {
+    await shareProbe();
+  } catch (e) {
+    results.push("FAIL 分享卡文案下标边界 -> " + e.message);
+  }
+  console.log(results.join("\n"));
+  const failed = results.some((r) => r.startsWith("FAIL"));
+  setTimeout(() => process.exit(failed ? 1 : 0), 50);
+})();

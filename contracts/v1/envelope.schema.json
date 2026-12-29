@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tilemo.local/contracts/v1/envelope.schema.json",
+  "title": "Tilemo v1 请求与响应信封",
+  "description": "平台无关的业务请求与响应统一信封结构。",
+  "$defs": {
+    "requestEnvelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["v", "action", "requestId", "data"],
+      "properties": {
+        "v": {
+          "type": "integer",
+          "const": 1,
+          "description": "协议版本号，当前固定为 1。"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "account.open",
+            "account.resume",
+            "session.create",
+            "history.month",
+            "history.day",
+            "preferences.update",
+            "data.export",
+            "account.delete",
+            "deletion.status"
+          ]
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "单次请求追踪号，重试可更换。"
+        },
+        "dataEpoch": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_.-]+$",
+          "description": "数据代次标识，已开户的读写与删除动作必填。"
+        },
+        "data": {
+          "type": "object",
+          "description": "具体动作的业务请求载荷。"
+        }
+      }
+    },
+    "successResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "requestId", "data"],
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": true
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    },
+    "errorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ok", "requestId", "error"],
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "const": false
+        },
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "error": {
+          "$ref": "errors.schema.json#/$defs/errorObject"
+        }
+      }
+    },
+    "responseEnvelope": {
+      "oneOf": [
+        { "$ref": "#/$defs/successResponse" },
+        { "$ref": "#/$defs/errorResponse" }
+      ]
+    }
+  }
+}

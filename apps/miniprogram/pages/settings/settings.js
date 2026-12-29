@@ -1,11 +1,23 @@
+// 设置页（P3）：
+// 1. 在线修改每日目标（1–8 组）与默认方案（带 expectedVersion 乐观锁）：
+//    - 当日已有记录时提示「今日仍按原目标，下一训练日生效」；
+//    - 遇 VERSION_CONFLICT 展示最新云端值供核对后重新提交；
+//    - 保存失败保留已确认的值；
+// 2. 设备偏好（主题、声音、触感、每日一句）独立存于本机 tilemo:wx:v1，离线可改且支持独立重置；
+// 3. 展示云同步状态（待提交数量、最近一次成功同步时间、手动重试）；
+// 4. 明确区分三类清理/删除入口：清理本机缓存 / 丢弃待提交项（二次确认） / 撤回同意并删除云端记录（先导出选项 + 二次确认 + 离线待删意向）；
+// 5. 展示完整隐私保护指引，彻底移除“数据保存在本机”旧承诺。
+
 var backup = require("../../lib/backup");
+var core = require("../../lib/core");
+var appStore = require("../../utils/app-store");
 var theme = require("../../lib/theme");
-var cloudState = require("./cloud-state");
+var privacy = require("../../lib/privacy");
 
 var GOAL_MIN = 1;
 var GOAL_MAX = 8;
 var GITHUB_URL = "https://github.com/chen893/tilemo";
-var VERSION = "0.2.0";
+var VERSION = "0.1.0";
 
 var THEME_OPTS = [
   { v: "light", label: "浅色" },
@@ -13,621 +25,528 @@ var THEME_OPTS = [
   { v: "system", label: "跟随系统" }
 ];
 
-function buildPlanChips(activeId) {
-  var list = cloudState.DEFAULT_PLANS;
-  var chips = [];
-  for (var i = 0; i < list.length; i++) {
-    chips.push({
-      id: list[i].id,
-      name: list[i].name,
-      active: list[i].id === activeId
-    });
-  }
-  return chips;
+function formatSyncTime(ts) {
+  if (!ts || ts <= 0) return "尚未同步";
+  var d = new Date(ts);
+  return (
+    core.pad2(d.getMonth() + 1) +
+    "-" +
+    core.pad2(d.getDate()) +
+    " " +
+    core.pad2(d.getHours()) +
+    ":" +
+    core.pad2(d.getMinutes())
+  );
 }
 
-function deriveSyncStatus(session, pendingCount, pendingDeletion, syncing, syncFailed) {
-  if (pendingDeletion) {
-    if (pendingDeletion.state === "queued_offline") {
-      return {
-        label: "待联网提交删除",
-        tone: "danger",
-        hint: "当前未联网，云端尚未收到删除请求；恢复联网并核验原身份后将优先提交删除"
-      };
-    }
-    if (pendingDeletion.state === "retry_needed") {
-      return {
-        label: "删除需重试",
-        tone: "danger",
-        hint: "云端删除任务需要重试，可前往隐私与删除页刷新或重试"
-      };
-    }
-    return {
-      label: "删除处理中",
-      tone: "danger",
-      hint: "账号已冻结，正在按代次清理云端记录"
-    };
-  }
-  if (!cloudState.isCloudReady(session)) {
-    return {
-      label: "未开启云端记录",
-      tone: "muted",
-      hint: "当前为未开启云端记录模式，仅可修改本机设备偏好；开启后可跨设备同步与导出"
-    };
-  }
-  if (syncing) {
-    return {
-      label: "同步中…",
-      tone: "normal",
-      hint: "正在与云端核对状态与待提交记录"
-    };
-  }
-  if (pendingCount > 0) {
-    return {
-      label: "待提交 " + pendingCount + " 条",
-      tone: "warn",
-      hint: "本机仍有未上传的训练记录，联网后可点击重试上传"
-    };
-  }
-  if (syncFailed) {
-    return {
-      label: "同步暂不可用",
-      tone: "warn",
-      hint: "最近一次云端同步失败，不影响本机设备偏好调整，可手动重试"
-    };
-  }
-  return {
-    label: "已同步",
-    tone: "ok",
-    hint: "云端记录与账号偏好已保持一致"
-  };
+function accountStatusText(status) {
+  if (status === "active") return "已开启云端记录";
+  if (status === "loading") return "正在核验云端身份…";
+  if (status === "deleting") return "云端删除处理中";
+  if (status === "deletion_pending_offline") return "待联网办理云端删除";
+  if (status === "auth_failed") return "云端核验失败，请重试";
+  return "未开启（本地体验模式）";
+}
+
+function deletionStateText(state) {
+  if (state === "completed") return "已完成删除";
+  if (state === "running") return "云端正在清理记录…";
+  if (state === "queued") return "已受理，排队清理中";
+  return state || "处理中";
 }
 
 Page({
   data: {
     themeClass: "",
     themeMode: "light",
-
-    // 云端账号偏好
-    cloudReady: false,
+    accountStatus: "idle",
+    accountStatusLabel: "未开启（本地体验模式）",
     cloudEnabled: false,
-    cloudStatus: "idle",
+    outboxCount: 0,
+    outboxSyncing: false,
+    lastSyncLabel: "尚未同步",
     goal: 3,
-    plans: buildPlanChips("plan_beginner"),
-    defaultPlanId: "plan_beginner",
-    prefVersion: 0,
+    prefVersion: 1,
     prefSaving: false,
+    goalNotice: "",
     prefError: "",
-    goalNextDayNotice: "",
-    todayHasRecords: false,
-    todayGoalGroups: 3,
-
-    // 本机设备偏好（tilemo:wx:v1）
+    prefConflict: null, // { pendingPatch, latestGoal, latestPlanId, latestPlanName, latestVersion }
+    plans: [],
+    defaultPlanId: "plan_beginner",
     sound: true,
     haptics: true,
     dailyQuote: true,
     themeValue: "system",
     themeOpts: THEME_OPTS,
-
-    // 同步状态与数据管理
-    syncStatusLabel: "未开启云端记录",
-    syncStatusTone: "muted",
-    syncStatusHint: "",
-    pendingCount: 0,
-    lastSyncLabel: "尚未同步",
-    syncing: false,
-    exporting: false,
-    hasPendingDeletion: false,
-    pendingDeletionState: "",
-    cloudSummaryHint: "未开启云端记录，开启后可导出完整云端训练快照",
-
+    canExport: false,
+    exportBusy: false,
+    storageHint: "",
+    deletion: null,
+    deletionStateLabel: "",
+    pendingDeletion: null,
+    deletionNotice: "",
+    showPrivacyGuide: false,
+    privacySections: privacy.PRIVACY_GUIDE_SECTIONS,
+    consentVersion: privacy.CONSENT_VERSION,
     version: VERSION,
     github: GITHUB_URL.replace("https://", "")
   },
 
   onLoad: function () {
     var self = this;
-    this.memoryViewCache = {};
-    this.lastFailedPrefPatch = null;
-    this.syncFailed = false;
-    var device = cloudState.getDevicePrefs();
-    this.setData(theme.apply(device.theme));
+    this.store = appStore.getStore();
+    var s = this.store.getSettings();
+    this.setData(theme.apply(s.theme));
     this.unwatch = theme.watch(function () {
-      var cur = cloudState.getDevicePrefs();
+      var cur = self.store.getSettings();
       if (cur.theme === "system") self.setData(theme.apply("system"));
+    });
+    this.unsubscribeStore = appStore.subscribe(function (state) {
+      self.renderFromState(state);
     });
   },
 
   onUnload: function () {
     if (this.unwatch) this.unwatch();
+    if (this.unsubscribeStore) this.unsubscribeStore();
   },
 
   onShow: function () {
     try {
       backup.removeInactive();
     } catch (e) {
-      // 下次进入设置或清理本机缓存时会兜底重试
+      // 清理失败时下次进入设置或主动清理缓存会重试
     }
-    var device = cloudState.getDevicePrefs();
-    this.setData(theme.apply(device.theme));
-    this.refresh();
-
-    // 若存在离线排队的删除请求，恢复联网后优先核验原身份并提交删除
-    var pendingDeletion = cloudState.getPendingDeletion();
-    if (pendingDeletion && (pendingDeletion.state === "queued_offline" || pendingDeletion.state === "retry_needed")) {
-      var self = this;
-      cloudState.processPendingDeletionIfOnline().then(function () {
-        self.refresh();
-      });
-    }
+    var state = appStore.getState();
+    this.setData(theme.apply(state.devicePrefs.theme));
+    this.renderFromState(state);
   },
 
   refresh: function () {
-    var device = cloudState.getDevicePrefs();
-    var session = cloudState.getCloudSession();
-    var pendingDeletion = cloudState.getPendingDeletion();
-    var outbox = cloudState.getOutboxItems(session);
-    var pendingCount = outbox.length;
-    var cloudReady = cloudState.isCloudReady(session) && !pendingDeletion;
-    var prefs = session.preferences || cloudState.DEFAULT_CLOUD_PREFS;
-    var today = session.today || {};
-    var todayHasRecords = !!(today.hasRecords || today.completedCount > 0 || today.partialCount > 0);
-    var syncInfo = deriveSyncStatus(session, pendingCount, pendingDeletion, this.data.syncing, this.syncFailed);
+    this.renderFromState(appStore.getState());
+  },
 
-    this.confirmedCloudPrefs = {
-      dailyGoalGroups: prefs.dailyGoalGroups,
-      defaultPlanId: prefs.defaultPlanId,
-      version: prefs.version || 0
-    };
+  renderFromState: function (state) {
+    var st = state || appStore.getState();
+    var store = this.store || appStore.getStore();
+    var plans = store.getPlans();
+    var prefs = st.preferences || {};
+    var dev = st.devicePrefs || {};
+    var outbox = st.outbox || { totalCount: 0, syncing: false };
+    var cloudEnabled = st.accountStatus === "active";
+    var totals = (st.summary && st.summary.totals) || {};
+    var totalSessions = (totals.completedSessions || 0) + (totals.partialSessions || 0);
 
-    var summaryHint = "当前为未开启云端记录模式，请先前往隐私与云同步设置开启";
-    if (pendingDeletion) {
-      summaryHint = pendingDeletion.state === "queued_offline"
-        ? "删除请求已暂存本机，恢复联网并核验原身份后将优先提交"
-        : "云端账号删除流程进行中，请前往隐私与删除页查看进度";
-    } else if (cloudReady) {
-      var stats = session.stats || {};
-      if (stats.totalSessions > 0) {
-        summaryHint = "云端已确认 " + (stats.totalDays || 0) + " 天、完成 " + (stats.completedSessions || 0) + " 组";
-      } else {
-        summaryHint = "云端已开启，可按快照修订上限导出完整记录";
-      }
+    var chips = [];
+    for (var i = 0; i < plans.length; i++) {
+      chips.push({
+        id: plans[i].id,
+        name: plans[i].name,
+        active: plans[i].id === prefs.defaultPlanId
+      });
     }
 
-    var goalNextDayNotice = this.data.goalNextDayNotice;
-    if (!cloudReady || !todayHasRecords) {
-      goalNextDayNotice = "";
-    } else if (today.goalGroups && today.goalGroups !== prefs.dailyGoalGroups) {
-      goalNextDayNotice = "今日仍按原目标，下一训练日生效";
+    var storageHint = "";
+    if (!cloudEnabled) {
+      storageHint = "开启云端记录后，可按一致性快照分页导出完整云端 JSON 数据";
+    } else if (totalSessions > 0) {
+      storageHint =
+        "云端已确认 " +
+        (totals.totalDays || 0) +
+        " 天、完成 " +
+        (totals.completedSessions || 0) +
+        " 组（支持分页全量导出）";
+    } else {
+      storageHint = "已开启云端记录，可随时按快照分页导出云端账号与偏好数据";
     }
 
-    this.memoryViewCache = {
-      refreshedAt: Date.now(),
-      revision: session.revision || 0
-    };
+    var deletionNotice = this.data.deletionNotice;
+    if (st.pendingDeletion) {
+      deletionNotice =
+        "当前未联网或网络异常，云端尚未收到删除请求。已停止采集与重试并保存待删除意向，联网核验原身份后将优先办理。";
+    } else if (st.deletion) {
+      deletionNotice =
+        "云端删除任务（" +
+        (st.deletion.jobId || "-") +
+        "）：" +
+        deletionStateText(st.deletion.state);
+    }
 
     this.setData({
-      cloudReady: cloudReady,
-      cloudEnabled: !!session.enabled,
-      cloudStatus: session.status || "idle",
-      goal: prefs.dailyGoalGroups,
-      plans: buildPlanChips(prefs.defaultPlanId),
-      defaultPlanId: prefs.defaultPlanId,
-      prefVersion: prefs.version || 0,
-      todayHasRecords: todayHasRecords,
-      todayGoalGroups: today.goalGroups || prefs.dailyGoalGroups,
-      goalNextDayNotice: goalNextDayNotice,
-
-      sound: !!device.sound,
-      haptics: !!device.haptics,
-      dailyQuote: !!device.dailyQuote,
-      themeValue: device.theme,
-
-      syncStatusLabel: syncInfo.label,
-      syncStatusTone: syncInfo.tone,
-      syncStatusHint: syncInfo.hint,
-      pendingCount: pendingCount,
-      lastSyncLabel: cloudState.formatSyncTime(session.lastSyncedAt),
-      hasPendingDeletion: !!pendingDeletion,
-      pendingDeletionState: pendingDeletion ? pendingDeletion.state : "",
-      cloudSummaryHint: summaryHint
+      accountStatus: st.accountStatus || "idle",
+      accountStatusLabel: accountStatusText(st.accountStatus),
+      cloudEnabled: cloudEnabled,
+      outboxCount: outbox.totalCount || 0,
+      outboxSyncing: !!outbox.syncing,
+      lastSyncLabel: formatSyncTime(st.lastSyncAt),
+      goal: prefs.dailyGoalGroups || 3,
+      prefVersion: prefs.version || 1,
+      plans: chips,
+      defaultPlanId: prefs.defaultPlanId || "plan_beginner",
+      sound: !!dev.sound,
+      haptics: !!dev.haptics,
+      dailyQuote: !!dev.dailyQuote,
+      themeValue: dev.theme || "system",
+      canExport: cloudEnabled,
+      storageHint: storageHint,
+      deletion: st.deletion || null,
+      deletionStateLabel: st.deletion ? deletionStateText(st.deletion.state) : "",
+      pendingDeletion: st.pendingDeletion || null,
+      deletionNotice: deletionNotice
     });
   },
 
-  // ---------- 云端账号偏好（每日目标 / 默认方案） ----------
-  ensureCloudReadyForPref: function () {
-    if (this.data.hasPendingDeletion) {
-      wx.showToast({ title: "账号正在删除中，无法修改云端偏好", icon: "none" });
-      return false;
+  findPlanName: function (planId) {
+    var plans = this.store.getPlans();
+    for (var i = 0; i < plans.length; i++) {
+      if (plans[i].id === planId) return plans[i].name;
     }
-    if (!this.data.cloudReady) {
-      wx.showToast({ title: "当前为未开启云端记录模式，请先开启云端记录", icon: "none" });
-      return false;
-    }
-    if (this.data.prefSaving) {
-      return false;
-    }
-    return true;
+    return planId || "";
   },
 
-  updateCloudPreferences: function (patch) {
-    if (!this.ensureCloudReadyForPref()) return Promise.resolve({ ok: false, blocked: true });
+  // ---------- 在线账号偏好（每日目标 & 默认方案） ----------
+  submitCloudPreference: function (patch) {
     var self = this;
-    var session = cloudState.getCloudSession();
-    var confirmed = this.confirmedCloudPrefs || session.preferences || cloudState.DEFAULT_CLOUD_PREFS;
-    var nextGoal = patch.dailyGoalGroups !== undefined ? patch.dailyGoalGroups : confirmed.dailyGoalGroups;
-    var nextPlanId = patch.defaultPlanId !== undefined ? patch.defaultPlanId : confirmed.defaultPlanId;
-
-    if (nextGoal === confirmed.dailyGoalGroups && nextPlanId === confirmed.defaultPlanId) {
-      return Promise.resolve({ ok: true, noop: true });
+    if (!appStore.isCloudRecordingEnabled()) {
+      wx.showToast({ title: "请先开启云端记录后再修改在线目标与默认方案", icon: "none" });
+      return Promise.resolve({ ok: false, consentRequired: true });
     }
+    if (this.data.prefSaving) return Promise.resolve({ ok: false, busy: true });
 
-    var reqPayload = {
-      expectedVersion: confirmed.version || 0
-    };
-    if (patch.dailyGoalGroups !== undefined) reqPayload.dailyGoalGroups = nextGoal;
-    if (patch.defaultPlanId !== undefined) reqPayload.defaultPlanId = nextPlanId;
-
-    this.lastFailedPrefPatch = null;
-    this.setData({
-      prefSaving: true,
-      prefError: "",
-      goal: nextGoal,
-      defaultPlanId: nextPlanId,
-      plans: buildPlanChips(nextPlanId)
-    });
-
-    return cloudState.callTilemoApi("preferences.update", reqPayload, { session: session }).then(function (res) {
-      if (res.ok) {
-        var d = res.data || {};
-        var savedPrefs = {
-          dailyGoalGroups: typeof d.dailyGoalGroups === "number" ? d.dailyGoalGroups : nextGoal,
-          defaultPlanId: d.defaultPlanId || nextPlanId,
-          version: typeof d.version === "number" ? d.version : (confirmed.version || 0) + 1
-        };
-        var updatedSession = cloudState.applyAccountPayload(session, {
-          preferences: savedPrefs,
-          revision: typeof d.revision === "number" ? d.revision : session.revision
-        }, true);
-        self.confirmedCloudPrefs = savedPrefs;
-        self.syncFailed = false;
-
-        var goalChanged = patch.dailyGoalGroups !== undefined && savedPrefs.dailyGoalGroups !== confirmed.dailyGoalGroups;
-        var hasTodayRecords = !!(
-          d.effectiveNextDay ||
-          d.todayHasRecords ||
-          self.data.todayHasRecords ||
-          (updatedSession.today && updatedSession.today.hasRecords)
-        );
-        var notice = goalChanged && hasTodayRecords ? "今日仍按原目标，下一训练日生效" : self.data.goalNextDayNotice;
-
+    this.setData({ prefSaving: true, prefError: "" });
+    return appStore.updateCloudPreferences(patch).then(function (res) {
+      self.setData({ prefSaving: false });
+      if (res && res.ok) {
+        var goalNotice = "";
+        if (typeof patch.dailyGoalGroups === "number" && res.todayHasRecords) {
+          goalNotice = "今日仍按原目标，下一训练日生效";
+          wx.showToast({ title: goalNotice, icon: "none" });
+        }
         self.setData({
-          prefSaving: false,
+          prefConflict: null,
           prefError: "",
-          goalNextDayNotice: notice
+          goalNotice: goalNotice
         });
-        self.refresh();
-        if (goalChanged && hasTodayRecords) {
-          wx.showToast({ title: "今日仍按原目标，下一训练日生效", icon: "none" });
-        }
-        return { ok: true, preferences: savedPrefs };
-      }
-
-      var err = res.error || {};
-      if (err.code === "VERSION_CONFLICT") {
-        var latest = err.current || (res.data && res.data.current) || err.preferences || confirmed;
-        var latestPrefs = {
-          dailyGoalGroups: typeof latest.dailyGoalGroups === "number" ? latest.dailyGoalGroups : confirmed.dailyGoalGroups,
-          defaultPlanId: latest.defaultPlanId || confirmed.defaultPlanId,
-          version: typeof latest.version === "number" ? latest.version : confirmed.version
-        };
-        cloudState.applyAccountPayload(session, { preferences: latestPrefs }, false);
-        self.confirmedCloudPrefs = latestPrefs;
-        self.setData({
-          prefSaving: false,
-          prefError: "设置已在其他设备修改，已更新为云端最新值",
-          goal: latestPrefs.dailyGoalGroups,
-          defaultPlanId: latestPrefs.defaultPlanId,
-          plans: buildPlanChips(latestPrefs.defaultPlanId),
-          prefVersion: latestPrefs.version
-        });
-
-        var latestPlanName = cloudState.getPlanNameById(latestPrefs.defaultPlanId);
-        return new Promise(function (resolve) {
-          wx.showModal({
-            title: "设置已在其他设备修改",
-            content:
-              "云端最新设置为：每日目标 " +
-              latestPrefs.dailyGoalGroups +
-              " 组、默认方案「" +
-              latestPlanName +
-              "」。是否基于最新版本重新提交你的修改？",
-            confirmText: "基于新版本提交",
-            cancelText: "保留最新值",
-            success: function (modalRes) {
-              if (modalRes && modalRes.confirm) {
-                self.updateCloudPreferences(patch).then(resolve);
-              } else {
-                self.refresh();
-                resolve({ ok: false, conflictResolvedWithServer: true, preferences: latestPrefs });
-              }
-            },
-            fail: function () {
-              self.refresh();
-              resolve({ ok: false, conflictResolvedWithServer: true, preferences: latestPrefs });
-            }
-          });
-        });
-      }
-
-      // 失败立即回滚至云端已确认值，不阻塞本机偏好修改
-      self.lastFailedPrefPatch = patch;
-      self.syncFailed = true;
-      self.setData({
-        prefSaving: false,
-        goal: confirmed.dailyGoalGroups,
-        defaultPlanId: confirmed.defaultPlanId,
-        plans: buildPlanChips(confirmed.defaultPlanId),
-        prefError: (err.message || "保存云端偏好失败") + "，已恢复已确认值"
-      });
-      self.refresh();
-      wx.showToast({ title: "保存失败，已恢复云端已确认设置", icon: "none" });
-      return { ok: false, error: err };
-    });
-  },
-
-  onRetryPrefSave: function () {
-    if (!this.lastFailedPrefPatch) return;
-    this.updateCloudPreferences(this.lastFailedPrefPatch);
-  },
-
-  onGoalMinus: function () {
-    if (!this.ensureCloudReadyForPref()) return;
-    var next = this.data.goal - 1;
-    if (next < GOAL_MIN) return;
-    this.updateCloudPreferences({ dailyGoalGroups: next });
-  },
-
-  onGoalPlus: function () {
-    if (!this.ensureCloudReadyForPref()) return;
-    var next = this.data.goal + 1;
-    if (next > GOAL_MAX) return;
-    this.updateCloudPreferences({ dailyGoalGroups: next });
-  },
-
-  onPickPlan: function (e) {
-    if (!this.ensureCloudReadyForPref()) return;
-    var id = e.currentTarget.dataset.id;
-    if (!id || id === this.data.defaultPlanId) return;
-    this.updateCloudPreferences({ defaultPlanId: id });
-  },
-
-  // ---------- 本机设备偏好（仅读写 tilemo:wx:v1，不触发云端请求） ----------
-  saveDevicePref: function (patch) {
-    var next = cloudState.setDevicePrefs(patch);
-    this.setData({
-      sound: !!next.sound,
-      haptics: !!next.haptics,
-      dailyQuote: !!next.dailyQuote,
-      themeValue: next.theme
-    });
-    return next;
-  },
-
-  onToggleSound: function () {
-    this.saveDevicePref({ sound: !this.data.sound });
-  },
-
-  onToggleHaptics: function () {
-    this.saveDevicePref({ haptics: !this.data.haptics });
-  },
-
-  onToggleQuote: function () {
-    this.saveDevicePref({ dailyQuote: !this.data.dailyQuote });
-  },
-
-  onPickTheme: function (e) {
-    var v = e.currentTarget.dataset.v;
-    var next = this.saveDevicePref({ theme: v });
-    this.setData(theme.apply(next.theme));
-  },
-
-  onResetDevicePrefs: function () {
-    var self = this;
-    wx.showModal({
-      title: "重置本机偏好？",
-      content: "仅恢复当前手机的声音、触感反馈、每日一句与外观主题为默认值，不影响云端账号偏好与训练记录。",
-      confirmText: "重置",
-      cancelText: "取消",
-      success: function (res) {
-        if (!res || !res.confirm) return;
-        var next = cloudState.resetDevicePrefs();
-        self.setData(Object.assign({
-          sound: !!next.sound,
-          haptics: !!next.haptics,
-          dailyQuote: !!next.dailyQuote,
-          themeValue: next.theme
-        }, theme.apply(next.theme)));
-        wx.showToast({ title: "已重置本机偏好", icon: "none" });
-      }
-    });
-  },
-
-  // ---------- 同步状态与手动重试 ----------
-  onRetrySync: function () {
-    if (this.data.syncing) return Promise.resolve({ ok: false, busy: true });
-    var self = this;
-    var pendingDeletion = cloudState.getPendingDeletion();
-    if (pendingDeletion) {
-      this.setData({ syncing: true });
-      return cloudState.processPendingDeletionIfOnline().then(function (res) {
-        self.setData({ syncing: false });
-        self.refresh();
-        if (res.offline) {
-          wx.showToast({ title: "当前未联网，云端尚未收到删除请求", icon: "none" });
-        } else if (res.completed) {
-          wx.showToast({ title: "云端记录已删除完成", icon: "none" });
-        } else if (res.identityMismatch) {
-          wx.showToast({ title: "请使用发起删除的原微信账号核验", icon: "none" });
-        } else {
-          wx.showToast({ title: "已刷新删除任务状态", icon: "none" });
-        }
+        self.renderFromState(appStore.getState());
         return res;
-      });
-    }
-
-    var session = cloudState.getCloudSession();
-    if (!cloudState.isCloudReady(session)) {
-      this.onOpenPrivacy();
-      return Promise.resolve({ ok: false, unverified: true });
-    }
-
-    this.setData({ syncing: true });
-    return cloudState.retryOutbox(session).then(function (outboxRes) {
-      var offsetMin = -new Date().getTimezoneOffset();
-      return cloudState.callTilemoApi("account.resume", {
-        offsetMin: offsetMin,
-        lastDataEpoch: session.dataEpoch
-      }, { session: session }).then(function (resumeRes) {
-        if (resumeRes.ok) {
-          cloudState.applyAccountPayload(cloudState.getCloudSession(), resumeRes.data, true);
-          self.syncFailed = false;
-        } else {
-          self.syncFailed = true;
-        }
-        self.setData({ syncing: false });
-        self.refresh();
-        if (outboxRes.sent > 0 && outboxRes.remaining === 0) {
-          wx.showToast({ title: "已同步 " + outboxRes.sent + " 条待提交记录", icon: "none" });
-        } else if (resumeRes.ok) {
-          wx.showToast({ title: "云端状态已刷新", icon: "none" });
-        } else {
-          wx.showToast({ title: (resumeRes.error && resumeRes.error.message) || "同步暂不可用，请稍后重试", icon: "none" });
-        }
-        return { ok: resumeRes.ok && outboxRes.remaining === 0, outbox: outboxRes, resume: resumeRes };
-      });
-    });
-  },
-
-  // ---------- 云端分页快照导出（T10） ----------
-  onExport: function () {
-    if (this.data.exporting) return Promise.resolve({ ok: false, busy: true });
-    if (!this.data.cloudReady) {
-      wx.showToast({ title: "当前为未开启云端记录模式，暂无可导出的云端记录", icon: "none" });
-      return Promise.resolve({ ok: false, unverified: true });
-    }
-
-    var self = this;
-    var session = cloudState.getCloudSession();
-    var pendingCount = cloudState.getOutboxItems(session).length;
-    if (pendingCount > 0) {
-      return new Promise(function (resolve) {
-        wx.showModal({
-          title: "存在未上传的待提交记录",
-          content: "本机当前有 " + pendingCount + " 条训练记录尚未上传到云端。导出仅包含云端已确认记录，是否先重试上传？",
-          confirmText: "先重试上传",
-          cancelText: "仅导出云端记录",
-          success: function (res) {
-            if (res && res.confirm) {
-              self.onRetrySync().then(function (syncRes) {
-                if (syncRes && syncRes.outbox && syncRes.outbox.remaining === 0) {
-                  self.runCloudExport().then(resolve);
-                } else {
-                  resolve({ ok: false, pendingAfterRetry: true });
-                }
-              });
-            } else {
-              self.runCloudExport().then(resolve);
-            }
-          },
-          fail: function () {
-            resolve({ ok: false, cancelled: true });
-          }
-        });
-      });
-    }
-
-    return this.runCloudExport();
-  },
-
-  runCloudExport: function (exportOptions) {
-    var self = this;
-    var session = cloudState.getCloudSession();
-    this.setData({ exporting: true });
-    var opts = Object.assign({
-      dataEpoch: session.dataEpoch,
-      callExport: function (params) {
-        return cloudState.callTilemoApi("data.export", params, { session: session });
       }
-    }, exportOptions || {});
-    return backup.exportCloudSnapshot(opts).then(function (res) {
-      self.setData({ exporting: false });
-      self.refresh();
+
+      if (res && res.conflict && res.latestPreferences) {
+        var latest = res.latestPreferences;
+        self.setData({
+          prefConflict: {
+            pendingPatch: Object.assign({}, patch),
+            latestGoal: latest.dailyGoalGroups,
+            latestPlanId: latest.defaultPlanId,
+            latestPlanName: self.findPlanName(latest.defaultPlanId),
+            latestVersion: latest.version
+          },
+          prefError: "检测到云端偏好已被其他设备更新，请核对最新值后重新提交。"
+        });
+        self.renderFromState(appStore.getState());
+        return res;
+      }
+
+      // 保存失败保留已确认的值
+      var errMsg =
+        res && res.error && res.error.message ? res.error.message : "偏好保存失败，已保留原确认值。";
+      self.setData({ prefError: errMsg });
+      self.renderFromState(appStore.getState());
+      wx.showToast({ title: errMsg, icon: "none" });
       return res;
     });
   },
 
-  // ---------- 清理本机缓存与丢弃待提交彻底隔离（T13） ----------
-  onClearLocalCache: function () {
+  onGoalMinus: function () {
+    var next = this.data.goal - 1;
+    if (next < GOAL_MIN) return;
+    return this.submitCloudPreference({ dailyGoalGroups: next });
+  },
+
+  onGoalPlus: function () {
+    var next = this.data.goal + 1;
+    if (next > GOAL_MAX) return;
+    return this.submitCloudPreference({ dailyGoalGroups: next });
+  },
+
+  onPickPlan: function (e) {
+    var id = e.currentTarget.dataset.id;
+    if (!id || id === this.data.defaultPlanId) return;
+    return this.submitCloudPreference({ defaultPlanId: id });
+  },
+
+  onResolveConflictRetry: function () {
+    var conflict = this.data.prefConflict;
+    if (!conflict || !conflict.pendingPatch) return;
+    return this.submitCloudPreference(conflict.pendingPatch);
+  },
+
+  onResolveConflictKeepCloud: function () {
+    this.setData({ prefConflict: null, prefError: "" });
+    this.renderFromState(appStore.getState());
+  },
+
+  // ---------- 本地设备偏好（离线可修改、独立重置） ----------
+  saveDevicePrefs: function (patch) {
+    try {
+      var next = appStore.updateDevicePrefs(patch);
+      this.renderFromState(appStore.getState());
+      return next;
+    } catch (e) {
+      wx.showToast({ title: "本机存储空间不足，偏好未能保存", icon: "none" });
+      this.renderFromState(appStore.getState());
+      return appStore.getState().devicePrefs;
+    }
+  },
+
+  onToggleSound: function () {
+    this.saveDevicePrefs({ sound: !this.data.sound });
+  },
+
+  onToggleHaptics: function () {
+    this.saveDevicePrefs({ haptics: !this.data.haptics });
+  },
+
+  onToggleQuote: function () {
+    this.saveDevicePrefs({ dailyQuote: !this.data.dailyQuote });
+  },
+
+  onPickTheme: function (e) {
+    var v = e.currentTarget.dataset.v;
+    var next = this.saveDevicePrefs({ theme: v });
+    this.setData(theme.apply(next.theme));
+  },
+
+  onResetDevicePrefs: function () {
+    var next = appStore.resetDevicePrefs();
+    this.setData(theme.apply(next.theme));
+    this.renderFromState(appStore.getState());
+    wx.showToast({ title: "已重置本机体验偏好", icon: "none" });
+  },
+
+  // ---------- 云同步状态与单独同意 ----------
+  onOpenConsent: function () {
+    var modal = this.selectComponent("#consentModal");
+    if (modal && typeof modal.open === "function") modal.open();
+  },
+
+  onConsentOpened: function () {
+    this.renderFromState(appStore.getState());
+  },
+
+  onRetrySync: function () {
+    var st = appStore.getState();
+    if (st.accountStatus === "auth_failed" || st.accountStatus === "deletion_pending_offline") {
+      return appStore.handleAppShow();
+    }
+    return appStore.flushOutbox({ force: true });
+  },
+
+  // ---------- 分页全量导出（含待提交分流） ----------
+  onExport: function () {
     var self = this;
-    wx.showModal({
-      title: "清理本机缓存？",
-      content: "仅清理页面内存视图与导出临时文件，不会删除待提交队列、本机设备偏好或云端训练记录。",
-      confirmText: "清理缓存",
-      cancelText: "取消",
+    if (!appStore.isCloudRecordingEnabled()) {
+      wx.showToast({ title: "请先开启云端记录后再导出", icon: "none" });
+      return;
+    }
+    if (this.data.exportBusy || backup.isSharing()) {
+      wx.showToast({ title: "正在导出，请稍候", icon: "none" });
+      return;
+    }
+
+    var pendingCount = appStore.getState().outbox.totalCount || 0;
+    if (pendingCount > 0) {
+      wx.showModal({
+        title: "存在待提交训练记录",
+        content:
+          "当前还有 " +
+          pendingCount +
+          " 条本机待提交训练记录尚未上云。建议先重试提交后再导出，以免导出文件遗漏最新训练。",
+        confirmText: "先重试提交",
+        cancelText: "仅导出云端",
+        success: function (res) {
+          if (res.confirm) {
+            appStore.flushOutbox({ force: true }).then(function () {
+              self.chooseExportChannel();
+            });
+          } else {
+            self.chooseExportChannel();
+          }
+        }
+      });
+      return;
+    }
+
+    this.chooseExportChannel();
+  },
+
+  chooseExportChannel: function () {
+    var self = this;
+    wx.showActionSheet({
+      itemList: ["发送导出文件到聊天", "复制导出文本"],
       success: function (res) {
-        if (!res || !res.confirm) return;
-        if (backup.isSharing()) {
-          wx.showToast({ title: "请先结束导出分享", icon: "none" });
-          return;
-        }
-        try {
-          backup.removeInactive();
-          self.memoryViewCache = {};
-          self.syncFailed = false;
-          self.setData({ prefError: "" });
-          self.refresh();
-          wx.showToast({ title: "已清理本机缓存", icon: "none" });
-        } catch (e) {
-          wx.showToast({ title: "清理临时文件失败，请重试", icon: "none" });
-        }
+        if (res.tapIndex === 0) self.exportFile();
+        else self.exportClipboard();
       }
     });
   },
 
-  onDiscardPending: function () {
+  exportFile: function (options) {
     var self = this;
-    var session = cloudState.getCloudSession();
-    var count = cloudState.getOutboxItems(session).length;
-    if (count === 0) {
+    this.setData({ exportBusy: true });
+    return backup.shareCloudExport(appStore.getContainer(), options).then(function (res) {
+      self.setData({ exportBusy: false });
+      return res;
+    });
+  },
+
+  exportClipboard: function (options) {
+    var self = this;
+    this.setData({ exportBusy: true });
+    return backup.copyCloudExport(appStore.getContainer(), options).then(function (res) {
+      self.setData({ exportBusy: false });
+      return res;
+    });
+  },
+
+  // ---------- 三类清晰区分的清理 / 删除入口 ----------
+  // 1. 清理本机缓存（T13）：仅清理内存视图与临时导出文件，保留待提交项及云端数据
+  onClearLocalCache: function () {
+    if (backup.isSharing()) {
+      wx.showToast({ title: "请先结束导出分享", icon: "none" });
+      return { ok: false, busy: true };
+    }
+    try {
+      backup.removeInactive();
+      appStore.clearLocalCache();
+      this.renderFromState(appStore.getState());
+      wx.showToast({ title: "已清理本机缓存", icon: "none" });
+      return { ok: true };
+    } catch (e) {
+      wx.showToast({ title: "缓存清理失败，请重试", icon: "none" });
+      return { ok: false, error: e };
+    }
+  },
+
+  // 2. 丢弃待提交项：需单独二次确认
+  onDiscardOutbox: function () {
+    var self = this;
+    var count = appStore.getState().outbox.totalCount || 0;
+    if (count <= 0) {
       wx.showToast({ title: "当前没有待提交记录", icon: "none" });
       return;
     }
     wx.showModal({
-      title: "丢弃待提交记录？",
-      content: "本机当前有 " + count + " 条尚未上传的训练记录。丢弃后这些记录将永久丢失且无法找回，云端已确认记录不受影响。",
+      title: "确认丢弃待提交项？",
+      content: "将永久放弃本机尚未上传的 " + count + " 条训练记录，云端已有记录不受影响。",
       confirmText: "确认丢弃",
       confirmColor: "#C83328",
       cancelText: "取消",
       success: function (res) {
-        if (!res || !res.confirm) return;
-        cloudState.discardOutboxItems(session);
-        self.refresh();
-        wx.showToast({ title: "已丢弃待提交记录", icon: "none" });
+        if (!res.confirm) return;
+        appStore.discardPendingOutbox();
+        self.renderFromState(appStore.getState());
+        wx.showToast({ title: "已丢弃待提交项", icon: "none" });
       }
     });
   },
 
-  // ---------- 隐私说明与撤回删除入口（T11） ----------
+  // 3. 撤回同意并删除云端记录（T11）：告知范围与未提交数、提供先导出、二次确认、离线严禁宣告成功
+  onWithdrawAndDelete: function () {
+    var self = this;
+    var st = appStore.getState();
+    if (!appStore.isCloudRecordingEnabled() && !st.pendingDeletion) {
+      wx.showToast({ title: "当前没有可删除的云端记录", icon: "none" });
+      return;
+    }
+    var pendingCount = (st.outbox && st.outbox.totalCount) || 0;
+    var scopeMsg =
+      "将删除当前微信账号下的全部云端训练记录、每日统计、云端偏好与账号关联；当前本机还有 " +
+      pendingCount +
+      " 条未提交记录将停止上传。删除后无法恢复。";
+
+    wx.showActionSheet({
+      itemList: ["先导出我的云端数据", "继续撤回并删除云端记录"],
+      success: function (sheetRes) {
+        if (sheetRes.tapIndex === 0) {
+          self.onExport();
+          return;
+        }
+        wx.showModal({
+          title: "二次确认：撤回同意并删除",
+          content: scopeMsg,
+          confirmText: "确认删除",
+          confirmColor: "#C83328",
+          cancelText: "取消",
+          success: function (modalRes) {
+            if (!modalRes.confirm) return;
+            self.executeWithdrawAndDelete();
+          }
+        });
+      }
+    });
+  },
+
+  executeWithdrawAndDelete: function (callOptions) {
+    var self = this;
+    return appStore
+      .requestAccountDeletion({ confirmed: true }, callOptions)
+      .then(function (res) {
+        self.renderFromState(appStore.getState());
+        if (res && res.ok) {
+          var statusText = deletionStateText(res.data && res.data.state);
+          self.setData({
+            deletionNotice:
+              "云端已受理删除请求（任务 " + (res.data.jobId || "-") + "：" + statusText + "）"
+          });
+          wx.showToast({ title: "已提交云端删除申请", icon: "none" });
+          return res;
+        }
+        if (res && res.offlinePending) {
+          // 离线严禁宣告删除成功
+          var warn =
+            (res.error && res.error.message) ||
+            "当前未联网，云端尚未收到删除请求。已停止采集并保存待删除意向，联网核验原身份后将优先办理。";
+          self.setData({ deletionNotice: warn });
+          wx.showToast({ title: "未联网，云端尚未收到删除请求", icon: "none" });
+          return res;
+        }
+        var msg = (res && res.error && res.error.message) || "删除请求失败，请稍后重试。";
+        self.setData({ deletionNotice: msg });
+        wx.showToast({ title: msg, icon: "none" });
+        return res;
+      });
+  },
+
+  onCheckDeletionStatus: function (callOptions) {
+    var self = this;
+    return appStore.checkDeletionStatus(null, callOptions).then(function (res) {
+      self.renderFromState(appStore.getState());
+      if (res && res.ok) {
+        wx.showToast({
+          title: "删除进度：" + deletionStateText(res.data && res.data.state),
+          icon: "none"
+        });
+      } else {
+        wx.showToast({
+          title: (res && res.error && res.error.message) || "暂无法查询删除进度",
+          icon: "none"
+        });
+      }
+      return res;
+    });
+  },
+
+  // ---------- 隐私说明与开源 ----------
+  onTogglePrivacyGuide: function () {
+    this.setData({ showPrivacyGuide: !this.data.showPrivacyGuide });
+  },
+
   onOpenPrivacy: function () {
     wx.navigateTo({ url: "/pages/privacy/privacy" });
   },
 
   onOpenDeletePage: function () {
-    if (!this.data.cloudReady && !this.data.hasPendingDeletion) {
-      wx.showToast({ title: "当前为未开启云端记录模式", icon: "none" });
-      return;
-    }
     wx.navigateTo({ url: "/pages/privacy/privacy?mode=delete" });
   },
 

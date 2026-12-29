@@ -1,204 +1,150 @@
-// 移植自 packages/data/src（types / defaults / store / adapter）。
-// 存储键与数据结构与 Web、App 完全一致（tgm:settings、tgm:plans、tgm:streak、
-// tgm:log:YYYY-MM-DD），便于后续把已有本地数据导入。
+// 小程序本地设备偏好与内置方案模块（P2）：
+// 1. 彻底剥离旧 tgm:* 本地训练库、整天覆写与本地权威统计，严禁读取或迁移旧键、严禁双写；
+// 2. 统一使用 tilemo:wx:v1 存储前缀，仅持久化本机设备偏好（theme / sound / haptics / dailyQuote）；
+// 3. 内置方案严格对齐 v1 契约校验表（10 / 12 / 15 / 8，附带 planVersion: 1）。
 
-var K_SETTINGS = "tgm:settings";
-var K_PLANS = "tgm:plans";
-var K_STREAK = "tgm:streak";
-var K_LOG_INDEX = "tgm:logIndex";
-var K_LOG_PREFIX = "tgm:log:";
+var cloudEnv = require("../config/cloud-env");
+
+var STORAGE_NAMESPACE = cloudEnv.STORAGE_NAMESPACE;
+var K_DEVICE_PREFS = STORAGE_NAMESPACE + ":device_prefs";
 
 var DEFAULT_PLANS = [
-  { id: "plan_beginner", name: "入门", desc: "从最短的 3 秒开始，建立感觉。", contract: 3, relax: 3, reps: 10, sets: 1, builtin: true },
-  { id: "plan_steady", name: "巩固", desc: "稍长一些，让肌肉记住收紧。", contract: 5, relax: 5, reps: 12, sets: 2, builtin: true },
-  { id: "plan_advanced", name: "进阶", desc: "长收紧短放松，挑战耐力。", contract: 8, relax: 4, reps: 15, sets: 3, builtin: true },
-  { id: "plan_quick", name: "快速一组", desc: "忙的时候，40 秒也好过不做。", contract: 3, relax: 2, reps: 8, sets: 1, builtin: true }
+  {
+    id: "plan_beginner",
+    planVersion: 1,
+    name: "入门",
+    desc: "从最短的 3 秒开始，建立感觉。",
+    contract: 3,
+    relax: 3,
+    reps: 10,
+    sets: 1,
+    totalReps: 10,
+    builtin: true
+  },
+  {
+    id: "plan_steady",
+    planVersion: 1,
+    name: "巩固",
+    desc: "稍长一些，让肌肉记住收紧。",
+    contract: 5,
+    relax: 5,
+    reps: 12,
+    sets: 1,
+    totalReps: 12,
+    builtin: true
+  },
+  {
+    id: "plan_advanced",
+    planVersion: 1,
+    name: "进阶",
+    desc: "长收紧短放松，挑战耐力。",
+    contract: 8,
+    relax: 4,
+    reps: 15,
+    sets: 1,
+    totalReps: 15,
+    builtin: true
+  },
+  {
+    id: "plan_quick",
+    planVersion: 1,
+    name: "快速一组",
+    desc: "忙的时候，40 秒也好过不做。",
+    contract: 3,
+    relax: 2,
+    reps: 8,
+    sets: 1,
+    totalReps: 8,
+    builtin: true
+  }
 ];
 
-var DEFAULT_SETTINGS = {
-  dailyGoalGroups: 3,
-  defaultPlanId: "plan_beginner",
+var DEFAULT_DEVICE_PREFS = {
   theme: "system",
   sound: true,
   haptics: true,
   dailyQuote: true
 };
 
-var DEFAULT_STREAK = { current: 0, longest: 0, lastCheckedDate: null };
+var DEFAULT_ACCOUNT_PREFS = {
+  dailyGoalGroups: 3,
+  defaultPlanId: "plan_beginner",
+  version: 1,
+  updatedAt: 0
+};
 
-function cloneDay(d) {
+var DEFAULT_SETTINGS = Object.assign({}, DEFAULT_ACCOUNT_PREFS, DEFAULT_DEVICE_PREFS);
+
+function clonePlans() {
+  var out = [];
+  for (var i = 0; i < DEFAULT_PLANS.length; i++) {
+    out.push(Object.assign({}, DEFAULT_PLANS[i]));
+  }
+  return out;
+}
+
+function pickDevicePrefs(input) {
+  var src = input && typeof input === "object" ? input : {};
+  var theme = src.theme === "light" || src.theme === "dark" || src.theme === "system"
+    ? src.theme
+    : DEFAULT_DEVICE_PREFS.theme;
   return {
-    date: d.date,
-    goalGroups: d.goalGroups,
-    sessions: d.sessions ? d.sessions.slice() : [],
-    manualOverride: !!d.manualOverride
+    theme: theme,
+    sound: typeof src.sound === "boolean" ? src.sound : DEFAULT_DEVICE_PREFS.sound,
+    haptics: typeof src.haptics === "boolean" ? src.haptics : DEFAULT_DEVICE_PREFS.haptics,
+    dailyQuote: typeof src.dailyQuote === "boolean" ? src.dailyQuote : DEFAULT_DEVICE_PREFS.dailyQuote
   };
 }
 
-function Store(adapter) {
-  this.adapter = adapter;
-  this.dayCache = {};
+function DeviceStore(adapter) {
+  this.adapter = adapter || createWxAdapter();
 }
 
-Store.prototype.isMemOnly = function () {
-  return this.adapter.isMemOnly ? this.adapter.isMemOnly() : false;
+DeviceStore.prototype.getPlans = function () {
+  return clonePlans();
 };
 
-Store.prototype.getSettings = function () {
-  var raw = this.adapter.getItem(K_SETTINGS);
-  if (!raw) return Object.assign({}, DEFAULT_SETTINGS);
-  try {
-    return Object.assign({}, DEFAULT_SETTINGS, JSON.parse(raw));
-  } catch (e) {
-    return Object.assign({}, DEFAULT_SETTINGS);
-  }
-};
-
-Store.prototype.setSettings = function (s) {
-  this.adapter.setItem(K_SETTINGS, JSON.stringify(s));
-};
-
-Store.prototype.getPlans = function () {
-  var raw = this.adapter.getItem(K_PLANS);
-  if (!raw) {
-    this.adapter.setItem(K_PLANS, JSON.stringify(DEFAULT_PLANS));
-    return DEFAULT_PLANS.slice();
-  }
-  try {
-    return JSON.parse(raw);
-  } catch (e) {
-    return DEFAULT_PLANS.slice();
-  }
-};
-
-Store.prototype.setPlans = function (p) {
-  this.adapter.setItem(K_PLANS, JSON.stringify(p));
-};
-
-Store.prototype.getDay = function (key) {
-  if (Object.prototype.hasOwnProperty.call(this.dayCache, key)) {
-    var cached = this.dayCache[key];
-    return cached ? cloneDay(cached) : null;
-  }
-  var raw = this.adapter.getItem(K_LOG_PREFIX + key);
-  var v = null;
-  if (raw) {
-    try {
-      v = JSON.parse(raw);
-    } catch (e) {
-      v = null;
+DeviceStore.prototype.getPlanById = function (planId) {
+  for (var i = 0; i < DEFAULT_PLANS.length; i++) {
+    if (DEFAULT_PLANS[i].id === planId) {
+      return Object.assign({}, DEFAULT_PLANS[i]);
     }
   }
-  this.dayCache[key] = v;
-  return v ? cloneDay(v) : null;
+  return Object.assign({}, DEFAULT_PLANS[0]);
 };
 
-Store.prototype.setDay = function (key, data) {
-  this.adapter.setItem(K_LOG_PREFIX + key, JSON.stringify(data));
-  this.dayCache[key] = cloneDay(data);
-  this._addToLogIndex(key);
-};
-
-Store.prototype._getLogIndex = function () {
-  var raw = this.adapter.getItem(K_LOG_INDEX);
-  if (!raw) return [];
+DeviceStore.prototype.getDevicePrefs = function () {
+  var raw = this.adapter.getItem(K_DEVICE_PREFS);
+  if (!raw) return Object.assign({}, DEFAULT_DEVICE_PREFS);
   try {
-    var parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    var parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return pickDevicePrefs(parsed);
   } catch (e) {
-    return [];
+    return Object.assign({}, DEFAULT_DEVICE_PREFS);
   }
 };
 
-Store.prototype._addToLogIndex = function (dayKey) {
-  var idx = this._getLogIndex();
-  if (idx.indexOf(dayKey) === -1) {
-    idx.push(dayKey);
-    this.adapter.setItem(K_LOG_INDEX, JSON.stringify(idx));
-  }
+DeviceStore.prototype.setDevicePrefs = function (patch) {
+  var merged = pickDevicePrefs(Object.assign({}, this.getDevicePrefs(), patch || {}));
+  this.adapter.setItem(K_DEVICE_PREFS, JSON.stringify(merged));
+  return merged;
 };
 
-Store.prototype.getStreak = function () {
-  var raw = this.adapter.getItem(K_STREAK);
-  if (!raw) return Object.assign({}, DEFAULT_STREAK);
-  try {
-    return JSON.parse(raw);
-  } catch (e) {
-    return Object.assign({}, DEFAULT_STREAK);
-  }
+DeviceStore.prototype.clearDevicePrefs = function () {
+  this.adapter.removeItem(K_DEVICE_PREFS);
 };
 
-Store.prototype.setStreak = function (s) {
-  this.adapter.setItem(K_STREAK, JSON.stringify(s));
-};
-
-Store.prototype.allLogKeys = function () {
-  var seen = {};
-  var out = [];
-  var keys = this.adapter.getAllKeys() || [];
-  var i;
-  for (i = 0; i < keys.length; i++) {
-    if (keys[i].indexOf(K_LOG_PREFIX) === 0 && !seen[keys[i]]) {
-      seen[keys[i]] = true;
-      out.push(keys[i]);
-    }
-  }
-  var idx = this._getLogIndex();
-  for (i = 0; i < idx.length; i++) {
-    var full = K_LOG_PREFIX + idx[i];
-    if (!seen[full] && this.adapter.getItem(full)) {
-      seen[full] = true;
-      out.push(full);
-    }
-  }
-  return out;
-};
-
-Store.prototype.allDayEntries = function () {
-  var keys = this.allLogKeys();
-  var out = [];
+// 清理当前命名空间（tilemo:wx:v1:*）下的所有本地键，不触碰无关键。
+DeviceStore.prototype.clearNamespace = function () {
+  var keys = this.adapter.getAllKeys(true);
+  var prefix = STORAGE_NAMESPACE + ":";
   for (var i = 0; i < keys.length; i++) {
-    var key = keys[i].substring(K_LOG_PREFIX.length);
-    out.push({ key: key, entry: this.getDay(key) });
-  }
-  return out;
-};
-
-Store.prototype.exportAll = function () {
-  var out = {
-    settings: this.getSettings(),
-    plans: this.getPlans(),
-    logs: {},
-    streak: this.getStreak()
-  };
-  var keys = this.allLogKeys();
-  for (var i = 0; i < keys.length; i++) {
-    var raw = this.adapter.getItem(keys[i]);
-    if (raw) {
-      try {
-        out.logs[keys[i].substring(K_LOG_PREFIX.length)] = JSON.parse(raw);
-      } catch (e) {
-        // 单条损坏不影响整体导出
-      }
+    if (typeof keys[i] === "string" && keys[i].indexOf(prefix) === 0) {
+      this.adapter.removeItem(keys[i]);
     }
   }
-  return out;
 };
 
-Store.prototype.clearAll = function () {
-  try {
-    var keys = this.adapter.getAllKeys(true);
-    var tilemoKeys = new Set(keys.filter(function (key) { return key.indexOf("tgm:") === 0; }));
-    this._getLogIndex().forEach(function (day) { tilemoKeys.add(K_LOG_PREFIX + day); });
-    [K_SETTINGS, K_PLANS, K_STREAK, K_LOG_INDEX].forEach(function (key) { tilemoKeys.add(key); });
-    var adapter = this.adapter;
-    tilemoKeys.forEach(function (key) { adapter.removeItem(key); });
-  } finally {
-    this.dayCache = {};
-  }
-};
-
-// wx 本地存储是同步接口，与 Store 需要的 SyncStorageAdapter 一致。
 function createWxAdapter() {
   return {
     getItem: function (key) {
@@ -210,11 +156,7 @@ function createWxAdapter() {
       }
     },
     setItem: function (key, value) {
-      try {
-        wx.setStorageSync(key, value);
-      } catch (e) {
-        // 存储写满时静默失败，页面仍可继续本次训练
-      }
+      wx.setStorageSync(key, value);
     },
     removeItem: function (key) {
       wx.removeStorageSync(key);
@@ -228,17 +170,18 @@ function createWxAdapter() {
         if (strict) throw e;
         return [];
       }
-    },
-    isMemOnly: function () {
-      return false;
     }
   };
 }
 
 module.exports = {
-  Store: Store,
+  STORAGE_NAMESPACE: STORAGE_NAMESPACE,
+  K_DEVICE_PREFS: K_DEVICE_PREFS,
   DEFAULT_PLANS: DEFAULT_PLANS,
+  DEFAULT_DEVICE_PREFS: DEFAULT_DEVICE_PREFS,
+  DEFAULT_ACCOUNT_PREFS: DEFAULT_ACCOUNT_PREFS,
   DEFAULT_SETTINGS: DEFAULT_SETTINGS,
-  createWxAdapter: createWxAdapter,
-  LOG_PREFIX: K_LOG_PREFIX
+  DeviceStore: DeviceStore,
+  pickDevicePrefs: pickDevicePrefs,
+  createWxAdapter: createWxAdapter
 };

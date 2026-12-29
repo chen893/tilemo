@@ -30,6 +30,12 @@
     <block wx:else>
       <view class="done-title">今天，提了。</view>
       <view class="hint">{{doneSub}}</view>
+      <view class="hint" wx:if="{{saveStatusText}}">{{saveStatusText}}</view>
+      <view
+        class="ctrl is-soft"
+        wx:if="{{saveState === 'queued_offline' || saveState === 'save_failed'}}"
+        bindtap="onRetrySave"
+      >重新提交</view>
       <view class="done-summary" wx:if="{{doneSummary}}">{{doneSummary}}</view>
     </block>
   </view>

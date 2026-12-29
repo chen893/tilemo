@@ -1,7 +1,8 @@
 {
   "usingComponents": {
     "player": "/components/player/player",
-    "share-card": "/components/share-card/share-card"
+    "share-card": "/components/share-card/share-card",
+    "consent-modal": "/components/consent-modal/consent-modal"
   },
   "navigationBarTitleText": "记录"
 }

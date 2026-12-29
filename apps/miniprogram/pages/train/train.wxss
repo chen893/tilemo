@@ -127,3 +127,28 @@
   font-weight: 700;
   color: var(--accent);
 }
+
+.train-banner {
+  margin-bottom: 24rpx;
+  padding: 20rpx 26rpx;
+  border-radius: 22rpx;
+  background: var(--paper-soft);
+  border: 2rpx solid var(--rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.train-banner-text {
+  font-size: 24rpx;
+  color: var(--text-2);
+  flex: 1;
+}
+
+.train-banner-link {
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--accent);
+  margin-left: 16rpx;
+  flex-shrink: 0;
+}

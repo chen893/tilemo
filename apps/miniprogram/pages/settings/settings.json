@@ -1,4 +1,6 @@
 {
-  "usingComponents": {},
+  "usingComponents": {
+    "consent-modal": "/components/consent-modal/consent-modal"
+  },
   "navigationBarTitleText": "设置"
 }

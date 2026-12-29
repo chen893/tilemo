@@ -1,0 +1,90 @@
+{
+  "protocolVersion": 1,
+  "storageNamespace": "tilemo:wx:v1",
+  "actions": [
+    "account.open",
+    "account.resume",
+    "session.create",
+    "history.month",
+    "history.day",
+    "preferences.update",
+    "data.export",
+    "account.delete",
+    "deletion.status"
+  ],
+  "actionsRequiringDataEpoch": [
+    "session.create",
+    "history.month",
+    "history.day",
+    "preferences.update",
+    "data.export",
+    "account.delete"
+  ],
+  "errorCodes": [
+    "AUTH_REQUIRED",
+    "CONSENT_REQUIRED",
+    "INVALID_INPUT",
+    "ID_CONFLICT",
+    "STALE_EPOCH",
+    "ACCOUNT_DELETING",
+    "VERSION_CONFLICT",
+    "RATE_LIMITED",
+    "TEMPORARY",
+    "FORBIDDEN",
+    "NOT_FOUND"
+  ],
+  "accountStatuses": [
+    "active",
+    "deleting"
+  ],
+  "deletionStates": [
+    "pending",
+    "running",
+    "completed",
+    "retry_needed"
+  ],
+  "defaults": {
+    "dailyGoalGroups": 3,
+    "defaultPlanId": "plan_beginner",
+    "pageLimit": 30,
+    "maxPageLimit": 100
+  },
+  "limits": {
+    "dailyGoalMin": 1,
+    "dailyGoalMax": 8,
+    "offsetMinMin": -720,
+    "offsetMinMax": 840,
+    "durationSecMin": 1,
+    "durationSecMax": 7200,
+    "maxFutureSkewMs": 300000,
+    "minEndedAtMs": 1577836800000
+  },
+  "plans": {
+    "1": {
+      "plan_beginner": {
+        "planId": "plan_beginner",
+        "planVersion": 1,
+        "name": "入门",
+        "totalReps": 10
+      },
+      "plan_steady": {
+        "planId": "plan_steady",
+        "planVersion": 1,
+        "name": "巩固",
+        "totalReps": 12
+      },
+      "plan_advanced": {
+        "planId": "plan_advanced",
+        "planVersion": 1,
+        "name": "进阶",
+        "totalReps": 15
+      },
+      "plan_quick": {
+        "planId": "plan_quick",
+        "planVersion": 1,
+        "name": "快速一组",
+        "totalReps": 8
+      }
+    }
+  }
+}

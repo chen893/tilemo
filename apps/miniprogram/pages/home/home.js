@@ -1,3 +1,9 @@
+// 今日页（P3）：
+// 1. 订阅 app-store.js 云状态，展示今日完成组数、当日目标（读 daily_stats.goalGroups，无记录日用当前偏好）、连续天数与默认方案；
+// 2. 严格区分「尚无训练」「正在加载」「暂时无法读取（提供重试）」「隐私遮蔽」「未开启云端记录」，严禁把请求失败显示为 0；
+// 3. 后台切换返回（onHide 遮蔽 / onShow 核验）时遮蔽历史内容，核验后再展示；
+// 4. 未开启云端记录时展示清晰引导与「开启云端记录」入口，同时允许直接本地体验节拍训练。
+
 var core = require("../../lib/core");
 var appStore = require("../../utils/app-store");
 var shareLib = require("../../lib/share");
@@ -18,12 +24,21 @@ Page({
     shareIcon: "/assets/icons/share.png",
     dateLabel: "",
     quote: "",
+    viewState: "idle", // idle | loading | active | error | masked | deleting
+    errorText: "",
+    deletingText: "",
     done: 0,
-    goal: 1,
+    goal: 3,
+    doneDisplay: "—",
+    goalDisplay: "—",
+    partialToday: 0,
+    isEmptyToday: false,
     isDone: false,
     streakCurrent: 0,
     streakLongest: 0,
     week: [],
+    pendingOutboxCount: 0,
+    outboxSyncing: false,
     planName: "",
     planDuration: "",
     ctaText: "开始训练"
@@ -38,16 +53,26 @@ Page({
       var cur = self.store.getSettings();
       if (cur.theme === "system") self.setData(themeFields("system"));
     });
+    this.unsubscribeStore = appStore.subscribe(function (state) {
+      self.renderFromState(state);
+    });
   },
 
   onUnload: function () {
     if (this.unwatch) this.unwatch();
+    if (this.unsubscribeStore) this.unsubscribeStore();
   },
 
   onShow: function () {
-    var s = this.store.getSettings();
-    this.setData(themeFields(s.theme));
-    this.loadAll();
+    var state = appStore.getState();
+    this.setData(themeFields(state.devicePrefs.theme));
+    this.renderFromState(state);
+    if (state.accountStatus === "active" && !state.historyMasked) {
+      var monthKey = core.todayKey().slice(0, 7);
+      if (!appStore.getMonthCache(monthKey)) {
+        appStore.loadMonth(monthKey);
+      }
+    }
   },
 
   onHide: function () {
@@ -56,31 +81,94 @@ Page({
   },
 
   loadAll: function () {
-    var store = this.store;
-    var settings = store.getSettings();
-    var streak = store.getStreak();
-    var progress = appStore.getTodayProgress(store);
+    this.renderFromState(appStore.getState());
+  },
+
+  renderFromState: function (state) {
+    var st = state || appStore.getState();
+    var store = this.store || appStore.getStore();
+    var devicePrefs = st.devicePrefs || store.getSettings();
     var activePlan = appStore.getActivePlan(store);
     var now = new Date();
-    var isDone = progress.done >= progress.goal && progress.done > 0;
-    var week = [];
+    var dateLabel = now.getMonth() + 1 + "." + core.pad2(now.getDate()) + " " + WEEK[now.getDay()];
+    var planName = activePlan ? activePlan.name : "";
+    var planDuration = activePlan ? core.formatPlanDuration(activePlan) : "";
+    var outbox = st.outbox || { totalCount: 0, syncing: false };
     var days = core.lastDays(7);
     var todayStr = core.todayKey();
 
-    for (var i = 0; i < days.length; i++) {
-      var d = days[i];
-      var entry = store.getDay(d.key);
-      week.push({
-        key: d.key,
-        label: d.label,
-        level: core.levelOfDay(entry),
-        isToday: d.key === todayStr
-      });
+    var viewState = "idle";
+    if (st.historyMasked) {
+      viewState = "masked";
+    } else if (st.accountStatus === "loading") {
+      viewState = "loading";
+    } else if (st.accountStatus === "auth_failed") {
+      viewState = "error";
+    } else if (
+      st.accountStatus === "deleting" ||
+      st.accountStatus === "deletion_pending_offline"
+    ) {
+      viewState = "deleting";
+    } else if (st.accountStatus === "active") {
+      viewState = "active";
+    }
+
+    var done = 0;
+    var partialToday = 0;
+    var goal = (st.preferences && st.preferences.dailyGoalGroups) || 3;
+    var streakCurrent = 0;
+    var streakLongest = 0;
+    var week = [];
+    var isDone = false;
+    var isEmptyToday = false;
+    var doneDisplay = "—";
+    var goalDisplay = "—";
+
+    if (viewState === "active") {
+      var todaySummary = st.summary && st.summary.today;
+      var cachedToday = store.getDay(todayStr);
+      var todayObj = cachedToday || (todaySummary && todaySummary.dayKey === todayStr ? todaySummary : null);
+      done = core.completedCountOfDay(todayObj);
+      partialToday =
+        todayObj && typeof todayObj.partialCount === "number" ? todayObj.partialCount : 0;
+      var hasTodayRecord = done > 0 || partialToday > 0;
+      // 当日有记录时严格读 daily_stats.goalGroups 快照；无记录日读当前偏好
+      goal =
+        hasTodayRecord && todayObj && typeof todayObj.goalGroups === "number" && todayObj.goalGroups > 0
+          ? todayObj.goalGroups
+          : (st.preferences && st.preferences.dailyGoalGroups) || 3;
+      isDone = done >= goal && done > 0;
+      isEmptyToday = done === 0 && partialToday === 0;
+      doneDisplay = String(done);
+      goalDisplay = String(goal);
+      streakCurrent = (st.summary && st.summary.streak && st.summary.streak.current) || 0;
+      streakLongest =
+        (st.summary && st.summary.streak && st.summary.streak.longest) || streakCurrent;
+
+      for (var i = 0; i < days.length; i++) {
+        var d = days[i];
+        var entry = store.getDay(d.key);
+        week.push({
+          key: d.key,
+          label: d.label,
+          level: core.levelOfDay(entry),
+          isToday: d.key === todayStr
+        });
+      }
+    } else {
+      for (var j = 0; j < days.length; j++) {
+        week.push({
+          key: days[j].key,
+          label: days[j].label,
+          level: 0,
+          isToday: days[j].key === todayStr
+        });
+      }
     }
 
     var quote = "";
-    if (settings.dailyQuote) {
-      if (isDone) {
+    if (devicePrefs.dailyQuote && viewState !== "masked") {
+      if (viewState === "active" && isDone) {
         quote = "今日目标已达成，想加练随时再来一组。";
       } else {
         var seed = now.getDate() + now.getMonth() * 31;
@@ -88,19 +176,62 @@ Page({
       }
     }
 
+    var errorText =
+      st.lastError && st.lastError.message
+        ? st.lastError.message
+        : "暂时无法读取云端记录，请检查网络后重试。";
+    var deletingText =
+      st.accountStatus === "deletion_pending_offline"
+        ? "你已申请撤回同意并删除云端记录（等待联网核验原身份后优先办理）。"
+        : "你的云端账号正在删除中，历史记录已冻结，可在设置页查看删除进度。";
+
     this.setData({
-      dateLabel: now.getMonth() + 1 + "." + core.pad2(now.getDate()) + " " + WEEK[now.getDay()],
+      dateLabel: dateLabel,
       quote: quote,
-      done: progress.done,
-      goal: progress.goal,
+      viewState: viewState,
+      errorText: errorText,
+      deletingText: deletingText,
+      done: done,
+      goal: goal,
+      doneDisplay: doneDisplay,
+      goalDisplay: goalDisplay,
+      partialToday: partialToday,
+      isEmptyToday: isEmptyToday,
       isDone: isDone,
-      streakCurrent: streak.current || 0,
-      streakLongest: streak.longest || streak.current || 0,
+      streakCurrent: streakCurrent,
+      streakLongest: streakLongest,
       week: week,
-      planName: activePlan ? activePlan.name : "",
-      planDuration: activePlan ? core.formatPlanDuration(activePlan) : "",
-      ctaText: isDone ? "再练一组" : "开始训练"
+      pendingOutboxCount: outbox.totalCount || 0,
+      outboxSyncing: !!outbox.syncing,
+      planName: planName,
+      planDuration: planDuration,
+      ctaText: viewState === "active" && isDone ? "再练一组" : "开始训练"
     });
+  },
+
+  onOpenConsent: function () {
+    var modal = this.selectComponent("#consentModal");
+    if (modal && typeof modal.open === "function") {
+      modal.open();
+    }
+  },
+
+  onConsentOpened: function () {
+    var monthKey = core.todayKey().slice(0, 7);
+    appStore.loadMonth(monthKey);
+    this.loadAll();
+  },
+
+  onRetryLoad: function () {
+    return appStore.resumeAccount({ autoFlush: true });
+  },
+
+  onRetryOutbox: function () {
+    return appStore.flushOutbox({ force: true });
+  },
+
+  onGoSettings: function () {
+    wx.switchTab({ url: "/pages/settings/settings" });
   },
 
   onStart: function () {
@@ -128,6 +259,10 @@ Page({
   },
 
   onShare: function () {
+    if (this.data.viewState !== "active") {
+      wx.showToast({ title: "开启云端记录后可生成进度分享卡", icon: "none" });
+      return;
+    }
     this.openShare("review");
   },
 

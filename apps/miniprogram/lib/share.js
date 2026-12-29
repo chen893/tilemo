@@ -53,6 +53,8 @@ function heatColor(colors, level) {
 }
 
 // opts: { type: daily|milestone|review, theme, milestone, quoteIndex }
+// 仅使用已确认云端统计（completedCount 与 daily_stats.goalGroups 快照），
+// 绝不将部分训练或本机未确认待提交项计入已完成组数。
 function buildCardData(store, settings, opts) {
   var theme = opts.theme === "dark" ? "dark" : "light";
   var colors = theme === "dark" ? DARK : LIGHT;
@@ -60,8 +62,11 @@ function buildCardData(store, settings, opts) {
   if (type === "milestone" && !opts.milestone) type = "daily";
   var streak = store.getStreak();
   var today = store.getDay(core.todayKey());
-  var goalDone = today && today.sessions ? today.sessions.length : 0;
-  var goalTotal = settings.dailyGoalGroups || 1;
+  var goalDone = core.completedCountOfDay(today);
+  var goalTotal =
+    today && typeof today.goalGroups === "number" && today.goalGroups > 0
+      ? today.goalGroups
+      : (settings && settings.dailyGoalGroups) || 1;
 
   var data = {
     type: type,
