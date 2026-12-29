@@ -221,6 +221,9 @@ Component({
       this.lastSubmitPromise = req.then(function (res) {
         if (runSeq !== self.sessionRunSeq) return res;
         if (res && res.ok && (res.state === "saved_cloud" || res.data)) {
+          if (self.lastSubmittedPayload && self.lastSubmittedPayload.finished && res.milestone) {
+            self.pendingMilestone = res.milestone;
+          }
           var prog = appStore.getTodayProgress(appStore.getStore());
           self.setData({
             saveState: "saved_cloud",
@@ -428,11 +431,11 @@ Component({
       var phaseSec = s.phase === "contract" ? plan.contract || 1 : plan.relax || 1;
       var settings = this.settings || appStore.getStore().getSettings();
 
-      var doneSummary = "";
-      if (s.stage === "done") {
-        var prog = appStore.getTodayProgress(appStore.getStore());
-        doneSummary = "今日 " + prog.done + " / " + prog.goal + " 组";
-      }
+      // 仅在收到云端确认回执（saved_cloud）后才显示今日进度摘要，避免保存中/未同意/暂存失败时展示虚假或过期统计。
+      var doneSummary =
+        s.stage === "done" && this.data.saveState === "saved_cloud"
+          ? this.data.doneSummary || ""
+          : "";
 
       this.setData({
         stage: s.stage,

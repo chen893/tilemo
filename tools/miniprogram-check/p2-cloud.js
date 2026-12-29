@@ -1083,6 +1083,123 @@ async function main() {
     assert.equal(env.cloudCalls.length, callsBeforeT12, "环境校验失败时绝对不能调用 wx.cloud.callFunction");
   });
 
+  // 8. 专项回归：store 写满抛错、core 清理本地覆写、player 确认前不展示虚假摘要、前台退避定时调度
+  await runCase("专项回归：写满不吞错、core 清理旧路径、player 确认后才更新摘要与前台退避定时器", async () => {
+    clearMiniprogramModuleCache();
+    const server = createMockV1Server();
+    let holdCreateResolve = null;
+    const env = createWxEnv({
+      onCallFunction: (req) => {
+        if (req.data.action === "session.create" && holdCreateResolve === "ARMED") {
+          return new Promise((resolve) => {
+            holdCreateResolve = () => resolve(server.handleEnvelope(req.data));
+          });
+        }
+        return server.handleEnvelope(req.data);
+      }
+    });
+    global.wx = env.wx;
+    global.getApp = () => ({ globalData: {} });
+    const cloudEnv = require(path.join(ROOT, "config/cloud-env.js"));
+    cloudEnv.setRuntimeEnvConfig(VALID_TEST_ENV_CONFIG);
+    const storeLib = require(path.join(ROOT, "lib/store.js"));
+    const core = require(path.join(ROOT, "lib/core.js"));
+    const appStore = require(path.join(ROOT, "utils/app-store.js"));
+    const outboxLib = require(path.join(ROOT, "services/outbox.js"));
+
+    // 1) core 已彻底移除本地整天覆写 recordSession 与本地权威 recomputeStreak
+    assert.equal(core.recordSession, undefined, "core.recordSession 必须已移除");
+    assert.equal(core.recomputeStreak, undefined, "core.recomputeStreak 必须已移除");
+
+    // 2) createWxAdapter().setItem 写满时必须向上抛错，严禁静默吞错
+    const adapter = storeLib.createWxAdapter();
+    env.setStorageFull(true);
+    assert.throws(
+      () => adapter.setItem("tilemo:wx:v1:test_full", "payload"),
+      /exceed storage/,
+      "createWxAdapter().setItem 写满时必须抛出异常"
+    );
+    env.setStorageFull(false);
+
+    // 3) player 在云端确认前（saving 态）不得展示 doneSummary，云确认后才展示
+    await appStore.openAccount({ consented: true });
+    holdCreateResolve = "ARMED";
+    const player = makePlayerInstance();
+    player.start(appStore.getStore().getPlans()[0]);
+    player.metro.beginRunning();
+    player.metro.finishAll(true);
+    assert.equal(player.data.saveState, "saving");
+    assert.equal(player.data.doneSummary, "", "云端未确认前不得提前展示今日进度摘要");
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(typeof holdCreateResolve, "function", "应已发出挂起的 session.create 请求");
+    holdCreateResolve();
+    await player.lastSubmitPromise;
+    assert.equal(player.data.saveState, "saved_cloud");
+    assert.equal(player.data.doneSummary, "今日 1 / 3 组", "云端确认后才展示权威今日进度摘要");
+    player.onDoneOk();
+    player.metro.dispose();
+
+    // 4) 前台退避定时器按 2/5/15/60s 自动调度，超 4 次后暂停；切后台（setHistoryMasked(true)）取消定时器
+    server.setForceError({ code: "TEMPORARY", message: "临时故障" });
+    let fakeNow = 2000000;
+    const scheduled = [];
+    const cancelled = [];
+    let timerSeq = 0;
+    const ob = new outboxLib.OutboxManager({
+      now: () => fakeNow,
+      scheduleTimer: (fn, delay) => {
+        const id = ++timerSeq;
+        scheduled.push({ id, delay, fn });
+        return id;
+      },
+      cancelTimer: (id) => {
+        cancelled.push(id);
+      }
+    });
+    const acct = appStore.getState().account;
+    ob.switchScope("tilemo-dev-env-001", acct.accountId, "epoch_timer_test");
+    await ob.enqueueAndSubmit({
+      sessionId: "ses_timer_001",
+      planId: "plan_quick",
+      planVersion: 1,
+      endedAtMs: Date.now(),
+      offsetMin: 480,
+      completedReps: 8,
+      durationSec: 40,
+      finished: true
+    });
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delay, 2000, "第 1 次失败应安排 2 秒后重试");
+
+    // 触发 2s、5s、15s、60s 退避链
+    for (const nextExpected of [5000, 15000, 60000]) {
+      const last = scheduled[scheduled.length - 1];
+      fakeNow += last.delay;
+      last.fn();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(scheduled[scheduled.length - 1].delay, nextExpected);
+    }
+    // 触发第 4 次（60s）后应进入 paused_retry 且不再调度新定时器
+    const countBeforePause = scheduled.length;
+    const lastTimer = scheduled[scheduled.length - 1];
+    fakeNow += lastTimer.delay;
+    lastTimer.fn();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ob.getSnapshot().items[0].status, "paused_retry");
+    assert.equal(scheduled.length, countBeforePause, "暂停后不得继续调度前台定时器");
+
+    // 切后台应清理容器 outbox 的前台退避定时器
+    const container = appStore.getContainer();
+    container.outbox.retryTimer = 999;
+    let clearedInContainer = false;
+    container.outbox.cancelTimer = (id) => {
+      if (id === 999) clearedInContainer = true;
+    };
+    appStore.setHistoryMasked(true);
+    assert.equal(clearedInContainer, true, "切后台（onHide）应清理前台退避定时器");
+    appStore.setHistoryMasked(false);
+  });
+
   console.log("\n=== P2 云开发客户端自动化合成测试 ===");
   console.log(results.join("\n"));
   const failed = results.filter((r) => r.startsWith("FAIL")).length;

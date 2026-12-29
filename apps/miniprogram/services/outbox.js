@@ -7,36 +7,27 @@
 
 var cloud = require("./cloud");
 var cloudEnv = require("../config/cloud-env");
+var accountService = require("./account");
 var sessionsService = require("./sessions");
+var storeLib = require("../lib/store");
 
 var ERROR_CODES = cloudEnv.ERROR_CODES;
 var BACKOFF_DELAYS_MS = [2000, 5000, 15000, 60000];
 
 function buildStorageKey(envId, accountId, dataEpoch) {
-  return (
-    cloudEnv.STORAGE_NAMESPACE +
-    ":outbox:" +
-    String(envId || "none") +
-    ":" +
-    String(accountId || "none") +
-    ":" +
-    String(dataEpoch || "none")
-  );
+  return accountService.buildAccountScopeKey(envId, accountId, dataEpoch, "outbox");
 }
 
-function createWxStorageBridge() {
-  return {
-    getItem: function (key) {
-      var raw = wx.getStorageSync(key);
-      return raw === "" || raw === null || raw === undefined ? null : raw;
-    },
-    setItem: function (key, value) {
-      wx.setStorageSync(key, value);
-    },
-    removeItem: function (key) {
-      wx.removeStorageSync(key);
-    }
-  };
+function defaultScheduleTimer(fn, delayMs) {
+  var id = setTimeout(fn, delayMs);
+  if (id && typeof id.unref === "function") {
+    id.unref();
+  }
+  return id;
+}
+
+function defaultCancelTimer(id) {
+  clearTimeout(id);
 }
 
 function sanitizeQueueItem(raw) {
@@ -68,8 +59,10 @@ function cloneItem(item) {
 
 function OutboxManager(options) {
   var opts = options || {};
-  this.storage = opts.storage || createWxStorageBridge();
+  this.storage = opts.storage || storeLib.createWxAdapter();
   this.now = typeof opts.now === "function" ? opts.now : function () { return Date.now(); };
+  this.scheduleTimer = typeof opts.scheduleTimer === "function" ? opts.scheduleTimer : defaultScheduleTimer;
+  this.cancelTimer = typeof opts.cancelTimer === "function" ? opts.cancelTimer : defaultCancelTimer;
   this.onSessionCommitted = typeof opts.onSessionCommitted === "function" ? opts.onSessionCommitted : null;
   this.onAuthBlocked = typeof opts.onAuthBlocked === "function" ? opts.onAuthBlocked : null;
   this.onScopeQuarantined = typeof opts.onScopeQuarantined === "function" ? opts.onScopeQuarantined : null;
@@ -94,10 +87,36 @@ OutboxManager.prototype.emitChange = function () {
 };
 
 OutboxManager.prototype.clearRetryTimer = function () {
-  if (this.retryTimer) {
-    clearTimeout(this.retryTimer);
+  if (this.retryTimer !== null && this.retryTimer !== undefined) {
+    this.cancelTimer(this.retryTimer);
     this.retryTimer = null;
   }
+};
+
+// 按队列中最早的 pending.nextRetryAt 安排下一次前台退避重试；无待退避项则不挂定时器。
+OutboxManager.prototype.scheduleNextRetry = function (callOptions) {
+  var self = this;
+  this.clearRetryTimer();
+  if (!this.scope || this.quarantined) return;
+
+  var earliest = 0;
+  for (var i = 0; i < this.items.length; i++) {
+    var it = this.items[i];
+    if (it.status === "pending" && typeof it.nextRetryAt === "number" && it.nextRetryAt > 0) {
+      if (!earliest || it.nextRetryAt < earliest) {
+        earliest = it.nextRetryAt;
+      }
+    }
+  }
+  if (!earliest) return;
+
+  var capturedGen = this.scopeGeneration;
+  var delayMs = Math.max(0, earliest - this.now());
+  this.retryTimer = this.scheduleTimer(function () {
+    self.retryTimer = null;
+    if (capturedGen !== self.scopeGeneration || !self.scope || self.quarantined) return;
+    self.flush({ force: false, callOptions: callOptions });
+  }, delayMs);
 };
 
 OutboxManager.prototype.getSnapshot = function () {
@@ -447,6 +466,9 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
         }
         self.persist();
         self.emitChange();
+        if (!self.syncing) {
+          self.scheduleNextRetry(callOptions);
+        }
         return res;
       }
 
@@ -535,6 +557,7 @@ OutboxManager.prototype.flush = function (options) {
     if (capturedGen === self.scopeGeneration) {
       self.syncing = false;
       self.emitChange();
+      self.scheduleNextRetry(opts.callOptions);
     }
     return {
       ok: true,
