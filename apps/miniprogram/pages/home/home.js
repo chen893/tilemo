@@ -64,20 +64,43 @@ Page({
   },
 
   onShow: function () {
+    var self = this;
     var state = appStore.getState();
     this.setData(themeFields(state.devicePrefs.theme));
     this.renderFromState(state);
-    if (state.accountStatus === "active" && !state.historyMasked) {
-      var monthKey = core.todayKey().slice(0, 7);
-      if (!appStore.getMonthCache(monthKey)) {
-        appStore.loadMonth(monthKey);
-      }
+    if (state.historyMasked) {
+      return appStore.verifyOnShow().then(function (res) {
+        var next = appStore.getState();
+        self.renderFromState(next);
+        if (next.accountStatus === "active" && !next.historyMasked) {
+          self._ensureRecentMonths();
+        }
+        return res;
+      });
+    }
+    if (state.accountStatus === "active") {
+      this._ensureRecentMonths();
     }
   },
 
   onHide: function () {
     var p = this.selectComponent("#player");
     if (p) p.pauseIfRunning();
+    appStore.setHistoryMasked(true);
+  },
+
+  _ensureRecentMonths: function () {
+    var days = core.lastDays(7);
+    var months = {};
+    for (var i = 0; i < days.length; i++) {
+      months[days[i].key.slice(0, 7)] = true;
+    }
+    var keys = Object.keys(months);
+    for (var j = 0; j < keys.length; j++) {
+      if (!appStore.getMonthCache(keys[j])) {
+        appStore.loadMonth(keys[j]);
+      }
+    }
   },
 
   loadAll: function () {
@@ -248,6 +271,9 @@ Page({
     this.loadAll();
     var d = e.detail || {};
     var self = this;
+    if (d.cloudConfirmed === false || !shareLib.canBuildShareCard(appStore.getState())) {
+      return;
+    }
     if (d.share === "daily") {
       this.openShare("daily");
     } else if (d.milestone) {
@@ -259,7 +285,7 @@ Page({
   },
 
   onShare: function () {
-    if (this.data.viewState !== "active") {
+    if (this.data.viewState !== "active" || !shareLib.canBuildShareCard(appStore.getState())) {
       wx.showToast({ title: "开启云端记录后可生成进度分享卡", icon: "none" });
       return;
     }
@@ -267,15 +293,50 @@ Page({
   },
 
   openShare: function (type, milestone) {
-    var store = this.store;
-    var settings = store.getSettings();
-    var card = shareLib.buildCardData(store, settings, {
-      type: type,
-      theme: this.data.themeMode,
-      milestone: milestone || null,
-      quoteIndex: new Date().getDate()
-    });
-    this.selectComponent("#shareCard").open(card);
+    var self = this;
+    var st = appStore.getState();
+    if (!shareLib.canBuildShareCard(st)) {
+      wx.showToast({ title: "等待云端记录确认后可生成分享卡", icon: "none" });
+      return;
+    }
+    var store = this.store || appStore.getStore();
+    var openWithSnapshot = function () {
+      var latest = appStore.getState();
+      if (!shareLib.canBuildShareCard(latest)) return;
+      var snapshot = {
+        summary: latest.summary,
+        preferences: latest.preferences,
+        getDay: function (key) {
+          return store.getDay(key);
+        }
+      };
+      var card = shareLib.buildCardData(snapshot, latest.preferences, {
+        type: type,
+        theme: self.data.themeMode,
+        milestone: milestone || null,
+        quoteIndex: new Date().getDate()
+      });
+      var sc = self.selectComponent("#shareCard");
+      if (sc) sc.open(card);
+    };
+    if (type === "review") {
+      var now = new Date();
+      var startDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+      var startMonth = core.ymd(startDay).slice(0, 7);
+      var curMonth = core.todayKey().slice(0, 7);
+      var missing = [];
+      if (!appStore.getMonthCache(curMonth)) missing.push(curMonth);
+      if (startMonth !== curMonth && !appStore.getMonthCache(startMonth)) missing.push(startMonth);
+      if (missing.length > 0) {
+        Promise.all(
+          missing.map(function (mk) {
+            return appStore.loadMonth(mk);
+          })
+        ).then(openWithSnapshot);
+        return;
+      }
+    }
+    openWithSnapshot();
   },
 
   onShareAppMessage: function (event) {

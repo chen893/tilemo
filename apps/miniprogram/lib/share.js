@@ -52,21 +52,56 @@ function heatColor(colors, level) {
   return colors.heat3;
 }
 
+// 判断当前云状态是否允许生成已确认统计分享卡
+function canBuildShareCard(state) {
+  if (!state) return false;
+  if (state.historyMasked || state.privacyMasked) return false;
+  return state.accountStatus === "active" && !!state.account && !!state.account.accountId;
+}
+
 // opts: { type: daily|milestone|review, theme, milestone, quoteIndex }
 // 仅使用已确认云端统计（completedCount 与 daily_stats.goalGroups 快照），
 // 绝不将部分训练或本机未确认待提交项计入已完成组数。
-function buildCardData(store, settings, opts) {
-  var theme = opts.theme === "dark" ? "dark" : "light";
+// 支持传入云端确认快照对象 { summary, preferences, daysByKey, getDay } 或兼容 store 视图。
+function buildCardData(source, settings, opts) {
+  var options = opts || {};
+  var theme = options.theme === "dark" ? "dark" : "light";
   var colors = theme === "dark" ? DARK : LIGHT;
-  var type = opts.type;
-  if (type === "milestone" && !opts.milestone) type = "daily";
-  var streak = store.getStreak();
-  var today = store.getDay(core.todayKey());
+  var type = options.type;
+  if (type === "milestone" && !options.milestone) type = "daily";
+
+  var isSnapshot = source && typeof source.getStreak !== "function" && !!source.summary;
+  var streak = isSnapshot
+    ? (source.summary && source.summary.streak) || { current: 0, longest: 0 }
+    : source && typeof source.getStreak === "function"
+      ? source.getStreak()
+      : { current: 0, longest: 0 };
+
+  var todayKey = core.todayKey();
+  var resolveDay = function (key) {
+    if (!source) return null;
+    if (typeof source.getDay === "function") return source.getDay(key);
+    if (source.daysByKey && source.daysByKey[key]) return source.daysByKey[key];
+    if (key === todayKey && source.summary && source.summary.today) return source.summary.today;
+    return null;
+  };
+
+  var today = resolveDay(todayKey);
+  if (!today && isSnapshot && source.summary && source.summary.today && source.summary.today.dayKey === todayKey) {
+    today = source.summary.today;
+  }
+
   var goalDone = core.completedCountOfDay(today);
+  var partialToday = today && typeof today.partialCount === "number" ? today.partialCount : 0;
+  var hasTodayRecord = goalDone > 0 || partialToday > 0;
+  var prefGoal =
+    (settings && settings.dailyGoalGroups) ||
+    (source && source.preferences && source.preferences.dailyGoalGroups) ||
+    1;
   var goalTotal =
-    today && typeof today.goalGroups === "number" && today.goalGroups > 0
+    hasTodayRecord && today && typeof today.goalGroups === "number" && today.goalGroups > 0
       ? today.goalGroups
-      : (settings && settings.dailyGoalGroups) || 1;
+      : prefGoal;
 
   var data = {
     type: type,
@@ -74,7 +109,7 @@ function buildCardData(store, settings, opts) {
     colors: colors,
     eyebrow: "",
     headline: "",
-    sub: core.pickQuote(opts.quoteIndex || 0),
+    sub: core.pickQuote(options.quoteIndex || 0),
     badge: "",
     streakDays: streak.current || 0,
     goalDone: goalDone,
@@ -82,19 +117,19 @@ function buildCardData(store, settings, opts) {
     brand: BRAND
   };
 
-  if (type === "milestone" && opts.milestone) {
+  if (type === "milestone" && options.milestone) {
     // 里程碑文案来自 core.STREAK_MILESTONES；缺字段时兜底，避免画出空卡
-    data.eyebrow = opts.milestone.eyebrow || "DAY " + (opts.milestone.value || "");
-    data.headline = opts.milestone.headline || "又坚持了一天。";
-    data.badge = opts.milestone.badge || "";
+    data.eyebrow = options.milestone.eyebrow || "DAY " + (options.milestone.value || "");
+    data.headline = options.milestone.headline || "又坚持了一天。";
+    data.badge = options.milestone.badge || "";
   } else if (type === "review") {
-    data.headline = core.pickReviewHeadline(opts.quoteIndex || 0);
+    data.headline = core.pickReviewHeadline(options.quoteIndex || 0);
     var heat = [];
     var n = REVIEW_DAYS;
     for (var i = n - 1; i >= 0; i--) {
       var d = new Date();
       d = new Date(d.getFullYear(), d.getMonth(), d.getDate() - i);
-      heat.push(core.levelOfDay(store.getDay(core.ymd(d))));
+      heat.push(core.levelOfDay(resolveDay(core.ymd(d))));
     }
     data.heat = heat;
     data.heatCols = 6;
@@ -111,5 +146,6 @@ module.exports = {
   CARD_H: CARD_H,
   BRAND: BRAND,
   heatColor: heatColor,
+  canBuildShareCard: canBuildShareCard,
   buildCardData: buildCardData
 };

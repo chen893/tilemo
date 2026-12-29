@@ -156,11 +156,7 @@ function createWxAdapter() {
       }
     },
     setItem: function (key, value) {
-      try {
-        wx.setStorageSync(key, value);
-      } catch (e) {
-        // 设备偏好写入失败时不阻断训练体验
-      }
+      wx.setStorageSync(key, value);
     },
     removeItem: function (key) {
       wx.removeStorageSync(key);

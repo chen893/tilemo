@@ -72,10 +72,24 @@ Page({
   },
 
   onShow: function () {
+    var self = this;
     var state = appStore.getState();
     this.setData(theme.apply(state.devicePrefs.theme));
     this.renderFromState(state);
-    if (state.accountStatus === "active" && !state.historyMasked) {
+    if (state.historyMasked) {
+      return appStore.verifyOnShow().then(function (res) {
+        var next = appStore.getState();
+        self.renderFromState(next);
+        if (next.accountStatus === "active" && !next.historyMasked) {
+          self.fetchCurrentMonth();
+          if (self.data.selectedKey) {
+            self.fetchDayDetail(self.data.selectedKey, false);
+          }
+        }
+        return res;
+      });
+    }
+    if (state.accountStatus === "active") {
       this.fetchCurrentMonth();
       if (this.data.selectedKey) {
         this.fetchDayDetail(this.data.selectedKey, false);
@@ -86,6 +100,7 @@ Page({
   onHide: function () {
     var p = this.selectComponent("#player");
     if (p) p.pauseIfRunning();
+    appStore.setHistoryMasked(true);
   },
 
   refresh: function () {
@@ -170,8 +185,13 @@ Page({
       return;
     }
 
-    var stats = core.aggregateStats(store);
-    var streak = store.getStreak();
+    var totals = (st.summary && st.summary.totals) || {
+      totalDays: 0,
+      completedSessions: 0,
+      partialSessions: 0,
+      metDays: 0
+    };
+    var streak = (st.summary && st.summary.streak) || { current: 0, longest: 0 };
     var y = this.cursor.y;
     var m = this.cursor.m;
     var firstDay = new Date(y, m, 1).getDay();
@@ -239,8 +259,8 @@ Page({
     this.setData({
       viewState: "active",
       streakCurrent: streak.current || 0,
-      totalDays: stats.totalDays,
-      totalSessions: stats.completedSessions,
+      totalDays: totals.totalDays || 0,
+      totalSessions: totals.completedSessions || 0,
       cursorLabel: y + " · " + core.pad2(m + 1),
       cells: cells,
       pendingItems: pendingItems,
@@ -427,6 +447,9 @@ Page({
     this.refresh();
     var d = e.detail || {};
     var self = this;
+    if (d.cloudConfirmed === false || !shareLib.canBuildShareCard(appStore.getState())) {
+      return;
+    }
     if (d.share === "daily") {
       this.openShare("daily");
     } else if (d.milestone) {
@@ -438,9 +461,20 @@ Page({
   },
 
   openShare: function (type, milestone) {
-    var store = this.store;
-    var settings = store.getSettings();
-    var card = shareLib.buildCardData(store, settings, {
+    var st = appStore.getState();
+    if (!shareLib.canBuildShareCard(st)) {
+      wx.showToast({ title: "等待云端记录确认后可生成分享卡", icon: "none" });
+      return;
+    }
+    var store = this.store || appStore.getStore();
+    var snapshot = {
+      summary: st.summary,
+      preferences: st.preferences,
+      getDay: function (key) {
+        return store.getDay(key);
+      }
+    };
+    var card = shareLib.buildCardData(snapshot, st.preferences, {
       type: type,
       theme: this.data.themeMode,
       milestone: milestone || null,

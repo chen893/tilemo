@@ -10,6 +10,22 @@ function getDefaultOffsetMin() {
   return -new Date().getTimezoneOffset();
 }
 
+// 按 (envId, accountId/userId, dataEpoch) 生成隔离命名空间键。
+function buildAccountScopeKey(envId, accountId, dataEpoch, category) {
+  var segment = category ? String(category) : "scope";
+  return (
+    cloudEnv.STORAGE_NAMESPACE +
+    ":" +
+    segment +
+    ":" +
+    String(envId || "none") +
+    ":" +
+    String(accountId || "none") +
+    ":" +
+    String(dataEpoch || "none")
+  );
+}
+
 function openAccount(params, options) {
   var input = params || {};
   if (input.consented !== true) {
@@ -86,6 +102,7 @@ function getDeletionStatus(params, options) {
 }
 
 module.exports = {
+  buildAccountScopeKey: buildAccountScopeKey,
   openAccount: openAccount,
   resumeAccount: resumeAccount,
   deleteAccount: deleteAccount,

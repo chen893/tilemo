@@ -17,7 +17,9 @@ Page({
     cloudEnabled: false,
     accountStatus: "idle",
     pendingOutboxCount: 0,
-    outboxSyncing: false
+    outboxSyncing: false,
+    lastSaveState: "",
+    lastSaveText: ""
   },
 
   onLoad: function () {
@@ -95,7 +97,13 @@ Page({
   },
 
   onRetryOutbox: function () {
-    return appStore.flushOutbox({ force: true });
+    var self = this;
+    return appStore.retryPending({ force: true }).then(function (res) {
+      if (res && res.ok && res.remaining === 0) {
+        self.setData({ lastSaveState: "saved_cloud", lastSaveText: "已保存到云端" });
+      }
+      return res;
+    });
   },
 
   onToggleGuide: function () {
@@ -110,12 +118,22 @@ Page({
       if (plans[i].id === id) plan = plans[i];
     }
     if (!plan) return;
+    this.setData({ lastSaveState: "", lastSaveText: "" });
     this.selectComponent("#player").start(plan);
   },
 
   onPlayerClose: function (e) {
     this.loadAll();
     var d = e.detail || {};
+    if (d.saveState) {
+      this.setData({
+        lastSaveState: d.saveState,
+        lastSaveText: d.saveStatusText || ""
+      });
+    }
+    if (d.cloudConfirmed === false || !shareLib.canBuildShareCard(appStore.getState())) {
+      return;
+    }
     if (d.share === "daily") {
       this.openShare("daily");
     } else if (d.milestone) {
@@ -128,15 +146,27 @@ Page({
   },
 
   openShare: function (type, milestone) {
-    var store = this.store;
-    var settings = store.getSettings();
-    var card = shareLib.buildCardData(store, settings, {
+    var st = appStore.getState();
+    if (!shareLib.canBuildShareCard(st)) {
+      wx.showToast({ title: "等待云端保存完成后可生成分享卡", icon: "none" });
+      return;
+    }
+    var store = this.store || appStore.getStore();
+    var snapshot = {
+      summary: st.summary,
+      preferences: st.preferences,
+      getDay: function (key) {
+        return store.getDay(key);
+      }
+    };
+    var card = shareLib.buildCardData(snapshot, st.preferences, {
       type: type,
       theme: this.data.themeMode,
       milestone: milestone || null,
       quoteIndex: new Date().getDate()
     });
-    this.selectComponent("#shareCard").open(card);
+    var sc = this.selectComponent("#shareCard");
+    if (sc) sc.open(card);
   },
 
   onShareAppMessage: function (event) {

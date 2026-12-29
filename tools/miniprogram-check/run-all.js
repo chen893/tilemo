@@ -8,7 +8,7 @@
  *   node tools/miniprogram-check/run-all.js --scope=all
  *
  * 说明：
- * - --scope=miniprogram：依次执行 smoke.js、probe.js、player-canvas.js、p2-cloud.js、p3-pages.js、cloud-e2e.js；
+ * - --scope=miniprogram：依次执行 smoke.js、probe.js、player-canvas.js、p2-cloud.js、p3-pages.js、cloud-store-privacy.js、cloud-e2e.js；
  * - --scope=all：在 miniprogram 基础上串联 P0+P1 既有契约与云函数测试脚本（check:contracts / test:contracts、
  *   check:cloud / test:cloud）；若前置套件缺失，明确报告 MISSING_PREREQ 并返回非零退出码，绝不误报成功。
  */
@@ -106,7 +106,8 @@ function main() {
     { name: "probe", file: "probe.js" },
     { name: "player-canvas", file: "player-canvas.js" },
     { name: "p2-cloud", file: "p2-cloud.js" },
-    { name: "p3-pages", file: "p3-pages.js" }
+    { name: "p3-pages", file: "p3-pages.js" },
+    { name: "cloud-store-privacy", file: "cloud-store-privacy.js" }
   ];
 
   for (const suite of standardSuites) {
