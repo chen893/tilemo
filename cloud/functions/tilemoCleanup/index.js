@@ -5,11 +5,16 @@
  * 严禁小程序客户端直接调用，仅允许定时触发器或受限内部运维调用。
  */
 
+const crypto = require("node:crypto");
 const {
+  TRUSTED_TIMER_SOURCES,
   createCleanupRunner,
   rebuildDailyStats,
   replayDeletionManifest
 } = require("./src/cleanup");
+
+const ADMIN_SECRET_ENV_VAR = "TILEMO_CLEANUP_ADMIN_SECRET";
+const MIN_ADMIN_SECRET_LENGTH = 32;
 
 class CloudBaseCleanupDb {
   constructor(db) {
@@ -132,15 +137,80 @@ function getCloudSdk() {
   return cachedCloud;
 }
 
+function verifyAdminSecret(providedSecret, expectedSecret) {
+  if (typeof providedSecret !== "string" || typeof expectedSecret !== "string") {
+    return false;
+  }
+  if (expectedSecret.length < MIN_ADMIN_SECRET_LENGTH || providedSecret.length === 0) {
+    return false;
+  }
+  const expectedDigest = crypto.createHash("sha256").update(expectedSecret, "utf8").digest();
+  const providedDigest = crypto.createHash("sha256").update(providedSecret, "utf8").digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
+function resolveTriggerContext(event, wxContext, env) {
+  const runtimeEnv = env || process.env || {};
+  const openId =
+    wxContext && typeof wxContext.OPENID === "string"
+      ? wxContext.OPENID.trim()
+      : wxContext && wxContext.OPENID
+        ? String(wxContext.OPENID)
+        : "";
+  const fromOpenId =
+    wxContext && typeof wxContext.FROM_OPENID === "string"
+      ? wxContext.FROM_OPENID.trim()
+      : wxContext && wxContext.FROM_OPENID
+        ? String(wxContext.FROM_OPENID)
+        : "";
+  const platformSource = wxContext && typeof wxContext.SOURCE === "string" ? wxContext.SOURCE.trim() : "";
+  const platformSourceLower = platformSource.toLowerCase();
+
+  // 严禁客户端身份、公网 HTTP（wx_http*）或客户端来源（wx_client）提升为内部触发角色
+  if (
+    openId ||
+    fromOpenId ||
+    platformSourceLower.startsWith("wx_http") ||
+    platformSourceLower === "wx_client"
+  ) {
+    return {
+      OPENID: openId || fromOpenId,
+      SOURCE: platformSource,
+      triggerSource: ""
+    };
+  }
+
+  // 定时触发器：仅信任平台背书的 wxContext.SOURCE，绝不读取 untrusted event.Type / event.TriggerName
+  if (TRUSTED_TIMER_SOURCES.has(platformSource)) {
+    return {
+      OPENID: "",
+      SOURCE: platformSource,
+      triggerSource: "timer"
+    };
+  }
+
+  // 手动内部运维操作：必须通过环境变量配置的服务端管理员密钥并通过 timingSafeEqual 校验
+  const providedSecret = event && typeof event.adminSecret === "string" ? event.adminSecret : "";
+  const expectedSecret = runtimeEnv[ADMIN_SECRET_ENV_VAR];
+  if (providedSecret && verifyAdminSecret(providedSecret, expectedSecret)) {
+    return {
+      OPENID: "",
+      SOURCE: platformSource,
+      triggerSource: "internal_admin"
+    };
+  }
+
+  return {
+    OPENID: "",
+    SOURCE: platformSource,
+    triggerSource: ""
+  };
+}
+
 exports.main = async (event) => {
   const cloud = getCloudSdk();
   const wxContext = cloud.getWXContext();
-  const isTimer = Boolean(event && (event.Type === "Timer" || event.TriggerName));
-  const triggerContext = {
-    OPENID: wxContext && wxContext.OPENID,
-    SOURCE: wxContext && wxContext.SOURCE,
-    triggerSource: isTimer ? "timer" : ""
-  };
+  const triggerContext = resolveTriggerContext(event, wxContext);
   const db = new CloudBaseCleanupDb(cloud.database());
   const runner = createCleanupRunner({ db });
   return runner(event, triggerContext);
@@ -149,3 +219,5 @@ exports.main = async (event) => {
 exports.createCleanupRunner = createCleanupRunner;
 exports.rebuildDailyStats = rebuildDailyStats;
 exports.replayDeletionManifest = replayDeletionManifest;
+exports.resolveTriggerContext = resolveTriggerContext;
+exports.verifyAdminSecret = verifyAdminSecret;
