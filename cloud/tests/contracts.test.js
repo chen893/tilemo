@@ -32,7 +32,9 @@ test("契约常量、Schema 与云函数自包含常量完全一致", () => {
   assert.equal(contractConstants.plans["1"].plan_steady.totalReps, 12);
   assert.equal(contractConstants.plans["1"].plan_advanced.totalReps, 15);
   assert.equal(contractConstants.plans["1"].plan_quick.totalReps, 8);
-  assert.deepEqual(apiConstants.PLANS_V1, contractConstants.plans["1"]);
+  assert.equal(Object.getPrototypeOf(apiConstants.PLANS_V1), null);
+  assert.equal(Object.getPrototypeOf(apiConstants.PLANS_BY_VERSION), null);
+  assert.deepEqual({ ...apiConstants.PLANS_V1 }, contractConstants.plans["1"]);
 });
 
 test("contracts/v1 全部 9 个动作的合成请求与响应样例均通过校验", () => {
@@ -80,4 +82,62 @@ test("云数据库 6 个集合结构、安全规则与配置样板符合安全�
   assert.equal(configExample.degradation.writesDisabledEnvVar, "TILEMO_WRITES_DISABLED");
   assert.equal(configExample.degradation.readsAndExportDisabledEnvVar, "TILEMO_READS_AND_EXPORT_DISABLED");
   assert.ok(!JSON.stringify(configExample).includes("appsecret"), "配置样板不得含真实密钥");
+});
+
+test("contracts/v1 校验器拒绝原型属性名与非预期类型的方案标识", () => {
+  const baseSession = {
+    v: 1,
+    action: "session.create",
+    requestId: "req_contract_proto_sess",
+    dataEpoch: "ep_contract_proto_1",
+    data: {
+      sessionId: "ses_contract_proto_1",
+      planVersion: 1,
+      planId: "toString",
+      endedAtMs: Date.UTC(2026, 11, 29, 2, 0, 0),
+      offsetMin: 480,
+      completedReps: 999999,
+      durationSec: 60,
+      finished: false
+    }
+  };
+
+  const protoPlanId = contractValidator.validateRequestEnvelope(baseSession);
+  assert.equal(protoPlanId.valid, false);
+
+  const protoPlanVersionAndCall = contractValidator.validateRequestEnvelope({
+    ...baseSession,
+    data: { ...baseSession.data, planVersion: "toString", planId: "call" }
+  });
+  assert.equal(protoPlanVersionAndCall.valid, false);
+
+  const stringPlanVersion = contractValidator.validateRequestEnvelope({
+    ...baseSession,
+    data: { ...baseSession.data, planVersion: "1", planId: "plan_beginner", completedReps: 10, finished: true }
+  });
+  assert.equal(stringPlanVersion.valid, false);
+
+  const arrayPlanId = contractValidator.validateRequestEnvelope({
+    ...baseSession,
+    data: { ...baseSession.data, planId: ["plan_beginner"], completedReps: 10, finished: true }
+  });
+  assert.equal(arrayPlanId.valid, false);
+
+  const protoDefaultPlanId = contractValidator.validateRequestEnvelope({
+    v: 1,
+    action: "preferences.update",
+    requestId: "req_contract_proto_pref",
+    dataEpoch: "ep_contract_proto_1",
+    data: { expectedVersion: 1, defaultPlanId: "toString" }
+  });
+  assert.equal(protoDefaultPlanId.valid, false);
+
+  const arrayDefaultPlanId = contractValidator.validateRequestEnvelope({
+    v: 1,
+    action: "preferences.update",
+    requestId: "req_contract_proto_pref_arr",
+    dataEpoch: "ep_contract_proto_1",
+    data: { expectedVersion: 1, defaultPlanId: ["plan_beginner"] }
+  });
+  assert.equal(arrayDefaultPlanId.valid, false);
 });

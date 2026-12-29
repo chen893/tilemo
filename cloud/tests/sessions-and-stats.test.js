@@ -317,3 +317,85 @@ test("T07：跨午夜按 endedAtMs+offsetMin 计算 dayKey、拒异常未来时�
   assert.equal(resumeAfterGapFill.data.summary.streak.current, 3);
   assert.equal(resumeAfterGapFill.data.summary.streak.longest, 3);
 });
+
+test("session.create 拒绝原型属性名及非预期类型的 planVersion/planId", async () => {
+  const nowMs = Date.UTC(2026, 11, 29, 2, 10, 0);
+  const env = createTestEnv({ initialNowMs: nowMs });
+  const { ctx, dataEpoch } = await openAccount(env, "oid_syn_proto_sess");
+
+  const cases = [
+    {
+      name: "planId 为 Object.prototype.toString",
+      requestId: "req_sess_proto_1",
+      data: {
+        sessionId: "ses_proto_1",
+        planVersion: 1,
+        planId: "toString",
+        endedAtMs: nowMs - 60000,
+        offsetMin: 480,
+        completedReps: 999999,
+        durationSec: 60,
+        finished: false
+      }
+    },
+    {
+      name: "planVersion 为 toString 且 planId 为 call",
+      requestId: "req_sess_proto_2",
+      data: {
+        sessionId: "ses_proto_2",
+        planVersion: "toString",
+        planId: "call",
+        endedAtMs: nowMs - 60000,
+        offsetMin: 480,
+        completedReps: 888888,
+        durationSec: 60,
+        finished: false
+      }
+    },
+    {
+      name: "planVersion 为字符串 '1'",
+      requestId: "req_sess_proto_3",
+      data: {
+        sessionId: "ses_proto_3",
+        planVersion: "1",
+        planId: "plan_beginner",
+        endedAtMs: nowMs - 60000,
+        offsetMin: 480,
+        completedReps: 10,
+        durationSec: 60,
+        finished: true
+      }
+    },
+    {
+      name: "planId 为可隐式转字符串的数组",
+      requestId: "req_sess_proto_4",
+      data: {
+        sessionId: "ses_proto_4",
+        planVersion: 1,
+        planId: ["plan_beginner"],
+        endedAtMs: nowMs - 60000,
+        offsetMin: 480,
+        completedReps: 10,
+        durationSec: 60,
+        finished: true
+      }
+    }
+  ];
+
+  for (const tc of cases) {
+    const res = await env.callApi(
+      {
+        v: 1,
+        action: "session.create",
+        requestId: tc.requestId,
+        dataEpoch,
+        data: tc.data
+      },
+      ctx
+    );
+    assert.equal(res.ok, false, `应拒绝: ${tc.name}`);
+    assert.equal(res.error.code, "INVALID_INPUT", `错误码应为 INVALID_INPUT: ${tc.name}`);
+  }
+
+  assert.equal(env.db.count("sessions"), 0);
+});
