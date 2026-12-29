@@ -13,6 +13,7 @@ var storeLib = require("../lib/store");
 
 var ERROR_CODES = cloudEnv.ERROR_CODES;
 var BACKOFF_DELAYS_MS = [2000, 5000, 15000, 60000];
+var DEFAULT_FLUSH_CONCURRENCY = 3;
 
 function buildStorageKey(envId, accountId, dataEpoch) {
   return accountService.buildAccountScopeKey(envId, accountId, dataEpoch, "outbox");
@@ -67,6 +68,10 @@ function OutboxManager(options) {
   this.onAuthBlocked = typeof opts.onAuthBlocked === "function" ? opts.onAuthBlocked : null;
   this.onScopeQuarantined = typeof opts.onScopeQuarantined === "function" ? opts.onScopeQuarantined : null;
   this.onChange = typeof opts.onChange === "function" ? opts.onChange : null;
+  this.flushConcurrency =
+    typeof opts.flushConcurrency === "number" && opts.flushConcurrency >= 1
+      ? Math.floor(opts.flushConcurrency)
+      : DEFAULT_FLUSH_CONCURRENCY;
 
   this.scope = null; // { envId, accountId, dataEpoch, storageKey }
   this.items = [];
@@ -164,11 +169,15 @@ OutboxManager.prototype.loadFromStorage = function (storageKey) {
   }
 };
 
-OutboxManager.prototype.persist = function () {
+OutboxManager.prototype.persist = function (options) {
+  var opts = options || {};
+  var useAsync = !!opts.async;
   if (!this.scope) return { ok: false, error: new Error("未绑定队列作用域") };
   var persistable = [];
+  var persistedIds = {};
   for (var i = 0; i < this.items.length; i++) {
     var it = this.items[i];
+    persistedIds[it.sessionId] = true;
     persistable.push({
       sessionId: it.sessionId,
       planId: it.planId,
@@ -187,11 +196,62 @@ OutboxManager.prototype.persist = function () {
       createdAt: it.createdAt
     });
   }
+  var self = this;
+  var capturedGen = this.scopeGeneration;
+  var storageKey = this.scope.storageKey;
+  if (useAsync) {
+    try {
+      var asyncPromise = null;
+      if (persistable.length === 0) {
+        if (typeof this.storage.removeItemAsync === "function") {
+          asyncPromise = this.storage.removeItemAsync(storageKey);
+        } else {
+          this.storage.removeItem(storageKey);
+        }
+      } else {
+        var serialized = JSON.stringify(persistable);
+        if (typeof this.storage.setItemAsync === "function") {
+          asyncPromise = this.storage.setItemAsync(storageKey, serialized);
+        } else {
+          this.storage.setItem(storageKey, serialized);
+        }
+      }
+      if (asyncPromise && typeof asyncPromise.then === "function") {
+        var settled = asyncPromise.then(
+          function () {
+            if (
+              capturedGen !== self.scopeGeneration ||
+              !self.scope ||
+              self.scope.storageKey !== storageKey
+            ) {
+              return { ok: false, stale: true };
+            }
+            for (var j = 0; j < self.items.length; j++) {
+              if (persistedIds[self.items[j].sessionId]) {
+                self.items[j].memoryOnly = false;
+              }
+            }
+            return { ok: true };
+          },
+          function (err) {
+            return { ok: false, error: err };
+          }
+        );
+        return { ok: true, async: true, promise: settled };
+      }
+      for (var k = 0; k < this.items.length; k++) {
+        this.items[k].memoryOnly = false;
+      }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e };
+    }
+  }
   try {
     if (persistable.length === 0) {
-      this.storage.removeItem(this.scope.storageKey);
+      this.storage.removeItem(storageKey);
     } else {
-      this.storage.setItem(this.scope.storageKey, JSON.stringify(persistable));
+      this.storage.setItem(storageKey, JSON.stringify(persistable));
     }
     for (var j = 0; j < this.items.length; j++) {
       this.items[j].memoryOnly = false;
@@ -356,8 +416,15 @@ OutboxManager.prototype.enqueueAndSubmit = function (sessionInput, callOptions) 
   });
 };
 
-OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
+OutboxManager.prototype.submitSingleItem = function (item, callOptions, internalOptions) {
   var self = this;
+  var batchOpts = internalOptions || {};
+  var deferPersist = !!batchOpts.deferPersist;
+  var deferEmit = !!batchOpts.deferEmit;
+  var onMutated = typeof batchOpts.onMutated === "function" ? batchOpts.onMutated : null;
+  var onBeforeQuarantine =
+    typeof batchOpts.onBeforeQuarantine === "function" ? batchOpts.onBeforeQuarantine : null;
+
   if (!this.scope || this.quarantined) {
     return Promise.resolve({
       ok: false,
@@ -376,7 +443,9 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
   });
 
   item.status = "submitting";
-  this.emitChange();
+  if (!deferEmit) {
+    this.emitChange();
+  }
 
   return sessionsService.createSession(item, opts).then(function (res) {
     // 若请求期间已切换账号或代次，丢弃迟到响应，不污染新作用域。
@@ -400,12 +469,18 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
     if (res.ok) {
       if (idx !== -1) {
         self.items.splice(idx, 1);
-        self.persist();
+        if (deferPersist) {
+          if (onMutated) onMutated();
+        } else {
+          self.persist();
+        }
       }
-      self.emitChange();
+      if (!deferEmit) {
+        self.emitChange();
+      }
       if (self.onSessionCommitted) {
         try {
-          self.onSessionCommitted(res.data, item);
+          self.onSessionCommitted(res.data, item, { deferEmit: deferEmit });
         } catch (e) {
           // 静默
         }
@@ -418,6 +493,11 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
     var maskedId = cloud.maskRequestId(res.requestId);
 
     if (code === ERROR_CODES.STALE_EPOCH || code === ERROR_CODES.ACCOUNT_DELETING) {
+      if (onBeforeQuarantine) {
+        try {
+          onBeforeQuarantine();
+        } catch (e) {}
+      }
       // 立即停止上传并隔离旧队列，禁止自动重新开户
       self.quarantineCurrentScope(code);
       return res;
@@ -432,11 +512,17 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
       if (code === ERROR_CODES.AUTH_REQUIRED || code === ERROR_CODES.CONSENT_REQUIRED) {
         target.status = "blocked_auth";
         target.nextRetryAt = 0;
-        self.persist();
-        self.emitChange();
+        if (deferPersist) {
+          if (onMutated) onMutated();
+        } else {
+          self.persist();
+        }
+        if (!deferEmit) {
+          self.emitChange();
+        }
         if (self.onAuthBlocked) {
           try {
-            self.onAuthBlocked(code, err);
+            self.onAuthBlocked(code, err, { deferEmit: deferEmit });
           } catch (e) {}
         }
         return res;
@@ -446,8 +532,14 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
         // 绝不自动换 sessionId，保留待处理项与脱敏 requestId 供重试或明确丢弃
         target.status = "blocked_conflict";
         target.nextRetryAt = 0;
-        self.persist();
-        self.emitChange();
+        if (deferPersist) {
+          if (onMutated) onMutated();
+        } else {
+          self.persist();
+        }
+        if (!deferEmit) {
+          self.emitChange();
+        }
         return res;
       }
 
@@ -464,8 +556,14 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
           target.status = "paused_retry";
           target.nextRetryAt = 0;
         }
-        self.persist();
-        self.emitChange();
+        if (deferPersist) {
+          if (onMutated) onMutated();
+        } else {
+          self.persist();
+        }
+        if (!deferEmit) {
+          self.emitChange();
+        }
         if (!self.syncing) {
           self.scheduleNextRetry(callOptions);
         }
@@ -473,8 +571,14 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
       }
 
       target.status = "paused_retry";
-      self.persist();
-      self.emitChange();
+      if (deferPersist) {
+        if (onMutated) onMutated();
+      } else {
+        self.persist();
+      }
+      if (!deferEmit) {
+        self.emitChange();
+      }
     }
 
     return res;
@@ -482,11 +586,18 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions) {
 };
 
 // 前台补交队列：force=true 时会唤醒 paused_retry 与到期/未到期 pending（以及重新核验后的 blocked_auth）。
+// 并发权衡：默认使用有界并发（flushConcurrency=3）将离线补交延迟缩短约 2x-3x，若早先请求触发 TEMPORARY/RATE_LIMITED
+// 仍可能有至多 C-1 个已发出请求完成；传入 flushConcurrency=1 可保持严格首个错误即停语义，同时保留批量落盘与合并广播收益。
 OutboxManager.prototype.flush = function (options) {
   var self = this;
   var opts = options || {};
   var force = !!opts.force;
   var includeAuthBlocked = !!opts.includeAuthBlocked;
+  var rawConcurrency =
+    typeof opts.concurrency === "number" && opts.concurrency >= 1
+      ? Math.floor(opts.concurrency)
+      : this.flushConcurrency;
+  var concurrency = Math.max(1, rawConcurrency || DEFAULT_FLUSH_CONCURRENCY);
 
   if (!this.scope || this.quarantined || this.syncing) {
     return Promise.resolve({
@@ -503,6 +614,7 @@ OutboxManager.prototype.flush = function (options) {
   var capturedGen = this.scopeGeneration;
   var flushedCount = 0;
   var nowTs = this.now();
+  var dirty = false;
 
   var candidates = this.items.filter(function (it) {
     if (it.status === "blocked_conflict") return false;
@@ -520,51 +632,97 @@ OutboxManager.prototype.flush = function (options) {
         candidates[i].status = "pending";
         candidates[i].attempts = 0;
         candidates[i].nextRetryAt = 0;
+        dirty = true;
       }
     }
   }
 
-  var chain = Promise.resolve();
   var stopped = false;
+  var nextIndex = 0;
+  var workerCount = Math.min(concurrency, candidates.length);
 
-  candidates.forEach(function (item) {
-    chain = chain.then(function () {
-      if (stopped || capturedGen !== self.scopeGeneration || !self.scope || self.quarantined) {
-        return;
-      }
-      if (self.findIndexBySessionId(item.sessionId) === -1) return;
-      return self.submitSingleItem(item, opts.callOptions).then(function (res) {
+  function persistBatchIfNeeded(useAsync) {
+    if (!dirty) return Promise.resolve();
+    if (capturedGen !== self.scopeGeneration || !self.scope || self.quarantined) {
+      return Promise.resolve();
+    }
+    dirty = false;
+    var persistRes = self.persist({ async: useAsync });
+    if (persistRes && persistRes.promise && typeof persistRes.promise.then === "function") {
+      return persistRes.promise.then(
+        function () {},
+        function () {}
+      );
+    }
+    return Promise.resolve();
+  }
+
+  function runWorker() {
+    if (stopped || capturedGen !== self.scopeGeneration || !self.scope || self.quarantined) {
+      return Promise.resolve();
+    }
+    if (nextIndex >= candidates.length) {
+      return Promise.resolve();
+    }
+    var item = candidates[nextIndex++];
+    if (self.findIndexBySessionId(item.sessionId) === -1) {
+      return runWorker();
+    }
+    return self
+      .submitSingleItem(item, opts.callOptions, {
+        deferPersist: true,
+        deferEmit: true,
+        onMutated: function () {
+          dirty = true;
+        },
+        onBeforeQuarantine: function () {
+          if (dirty && capturedGen === self.scopeGeneration && self.scope && !self.quarantined) {
+            dirty = false;
+            self.persist();
+          }
+        }
+      })
+      .then(function (res) {
         if (res.ok) {
           flushedCount += 1;
-          return;
+        } else {
+          var code = res.error && res.error.code;
+          if (
+            code === ERROR_CODES.AUTH_REQUIRED ||
+            code === ERROR_CODES.CONSENT_REQUIRED ||
+            code === ERROR_CODES.STALE_EPOCH ||
+            code === ERROR_CODES.ACCOUNT_DELETING ||
+            code === ERROR_CODES.TEMPORARY ||
+            code === ERROR_CODES.RATE_LIMITED
+          ) {
+            stopped = true;
+          }
         }
-        var code = res.error && res.error.code;
-        if (
-          code === ERROR_CODES.AUTH_REQUIRED ||
-          code === ERROR_CODES.CONSENT_REQUIRED ||
-          code === ERROR_CODES.STALE_EPOCH ||
-          code === ERROR_CODES.ACCOUNT_DELETING ||
-          code === ERROR_CODES.TEMPORARY ||
-          code === ERROR_CODES.RATE_LIMITED
-        ) {
-          stopped = true;
-        }
+        return runWorker();
       });
-    });
-  });
+  }
 
-  return chain.then(function () {
-    if (capturedGen === self.scopeGeneration) {
-      self.syncing = false;
-      self.emitChange();
-      self.scheduleNextRetry(opts.callOptions);
-    }
-    return {
-      ok: true,
-      flushed: flushedCount,
-      remaining: self.items.length
-    };
-  });
+  var workers = [];
+  for (var w = 0; w < workerCount; w++) {
+    workers.push(runWorker());
+  }
+
+  return Promise.all(workers)
+    .then(function () {
+      return persistBatchIfNeeded(true);
+    })
+    .then(function () {
+      if (capturedGen === self.scopeGeneration) {
+        self.syncing = false;
+        self.emitChange();
+        self.scheduleNextRetry(opts.callOptions);
+      }
+      return {
+        ok: true,
+        flushed: flushedCount,
+        remaining: self.items.length
+      };
+    });
 };
 
 // 显式重试指定冲突/暂停项（绝不更换 sessionId）。
@@ -608,6 +766,7 @@ OutboxManager.prototype.discardAll = function () {
 
 module.exports = {
   BACKOFF_DELAYS_MS: BACKOFF_DELAYS_MS,
+  DEFAULT_FLUSH_CONCURRENCY: DEFAULT_FLUSH_CONCURRENCY,
   buildStorageKey: buildStorageKey,
   OutboxManager: OutboxManager
 };

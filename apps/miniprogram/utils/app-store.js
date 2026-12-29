@@ -108,6 +108,30 @@ function writeSessionMeta(adapter, meta) {
   }
 }
 
+function compareDaySessions(a, b) {
+  var aEnded = a && typeof a.endedAtMs === "number" ? a.endedAtMs : 0;
+  var bEnded = b && typeof b.endedAtMs === "number" ? b.endedAtMs : 0;
+  if (aEnded !== bEnded) return aEnded - bEnded;
+  var aId = a && typeof a.sessionId === "string" ? a.sessionId : "";
+  var bId = b && typeof b.sessionId === "string" ? b.sessionId : "";
+  if (aId < bId) return -1;
+  if (aId > bId) return 1;
+  return 0;
+}
+
+function getDaySummaryRevision(day, fallbackRev) {
+  if (day && typeof day.revision === "number") return day.revision;
+  if (typeof fallbackRev === "number") return fallbackRev;
+  return 0;
+}
+
+function shouldReplaceDaySummary(existingDay, incomingDay, fallbackRev) {
+  if (!existingDay) return true;
+  var existingRev = typeof existingDay.revision === "number" ? existingDay.revision : -1;
+  var incomingRev = getDaySummaryRevision(incomingDay, fallbackRev);
+  return incomingRev >= existingRev;
+}
+
 function AppStoreContainer(options) {
   var opts = options || {};
   this.adapter = opts.adapter || storeLib.createWxAdapter();
@@ -120,17 +144,20 @@ function AppStoreContainer(options) {
   this.outbox = new outboxLib.OutboxManager({
     storage: opts.outboxStorage,
     now: opts.now,
+    flushConcurrency: opts.flushConcurrency,
     onChange: function (snap) {
       self.state.outbox = snap;
       self.emit();
     },
-    onSessionCommitted: function (data, item) {
-      self._applyCommittedSession(data, item);
+    onSessionCommitted: function (data, item, commitOpts) {
+      self._applyCommittedSession(data, item, commitOpts);
     },
-    onAuthBlocked: function (code, err) {
+    onAuthBlocked: function (code, err, authOpts) {
       self.state.accountStatus = code === ERROR_CODES.CONSENT_REQUIRED ? "idle" : "auth_failed";
       self.state.lastError = err;
-      self.emit();
+      if (!(authOpts && authOpts.deferEmit)) {
+        self.emit();
+      }
     },
     onScopeQuarantined: function (reasonCode) {
       self._handleScopeQuarantined(reasonCode);
@@ -325,27 +352,54 @@ AppStoreContainer.prototype._activateAccount = function (envId, data) {
   this.emit();
 };
 
-AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
+AppStoreContainer.prototype._applyCommittedSession = function (data, item, options) {
   if (!data || !data.day) return;
+  var deferEmit = options === true || !!(options && options.deferEmit);
   var day = data.day;
   var dayKey = day.dayKey;
+  var incomingRev =
+    typeof day.revision === "number"
+      ? day.revision
+      : typeof data.revision === "number"
+        ? data.revision
+        : 0;
 
   if (this.state.account && typeof data.revision === "number") {
     this.state.account.revision = Math.max(this.state.account.revision || 0, data.revision);
   }
   this.state.lastSyncAt = Date.now();
 
-  // 更新内存月历缓存
+  // 更新内存月历缓存（按 day.revision 保护，防止并发补交乱序回包覆盖更新的日摘要）
   var monthKey = dayKey.slice(0, 7);
   if (!this.state.monthCache[monthKey]) {
     this.state.monthCache[monthKey] = { revision: data.revision || 0, daysByKey: {} };
   }
-  this.state.monthCache[monthKey].daysByKey[dayKey] = Object.assign({}, day);
+  if (typeof data.revision === "number") {
+    this.state.monthCache[monthKey].revision = Math.max(
+      this.state.monthCache[monthKey].revision || 0,
+      data.revision
+    );
+  }
+  var existingMonthDay = this.state.monthCache[monthKey].daysByKey[dayKey];
+  var existingMonthRev =
+    existingMonthDay && typeof existingMonthDay.revision === "number"
+      ? existingMonthDay.revision
+      : -1;
+  if (!existingMonthDay || incomingRev >= existingMonthRev) {
+    this.state.monthCache[monthKey].daysByKey[dayKey] = Object.assign({}, day);
+  }
 
   // 若当日是今天，同步更新 summary.today 与增量 totals（首次成功时）
   var today = core.todayKey();
   if (dayKey === today) {
-    this.state.summary.today = Object.assign({}, day);
+    var existingToday = this.state.summary && this.state.summary.today;
+    var existingTodayRev =
+      existingToday && existingToday.dayKey === dayKey && typeof existingToday.revision === "number"
+        ? existingToday.revision
+        : -1;
+    if (!existingToday || existingToday.dayKey !== dayKey || incomingRev >= existingTodayRev) {
+      this.state.summary.today = Object.assign({}, day);
+    }
   }
 
   if (!data.duplicate && item) {
@@ -356,7 +410,11 @@ AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
     }
     if (this.state.dayCache[dayKey]) {
       var cached = this.state.dayCache[dayKey];
-      cached.day = Object.assign({}, day);
+      var cachedDayRev =
+        cached.day && typeof cached.day.revision === "number" ? cached.day.revision : -1;
+      if (!cached.day || incomingRev >= cachedDayRev) {
+        cached.day = Object.assign({}, day);
+      }
       var exists = false;
       for (var i = 0; i < cached.items.length; i++) {
         if (cached.items[i].sessionId === item.sessionId) {
@@ -378,11 +436,14 @@ AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
           receivedAt: Date.now(),
           revision: data.revision || 1
         });
+        cached.items.sort(compareDaySessions);
       }
     }
   }
 
-  this.emit();
+  if (!deferEmit) {
+    this.emit();
+  }
 };
 
 // 显式同意后开启云端账户（account.open）
@@ -616,13 +677,32 @@ AppStoreContainer.prototype.loadMonth = function (monthKey, callOptions) {
       self._handleReadError(res.error);
       return res;
     }
+    var prevMonth = self.state.monthCache[monthKey];
+    var prevDaysByKey = (prevMonth && prevMonth.daysByKey) || {};
+    var incomingMonthRev = typeof res.data.revision === "number" ? res.data.revision : 0;
     var daysByKey = {};
     var days = res.data.days || [];
     for (var i = 0; i < days.length; i++) {
-      daysByKey[days[i].dayKey] = days[i];
+      var dk = days[i].dayKey;
+      var existingDay = prevDaysByKey[dk];
+      if (shouldReplaceDaySummary(existingDay, days[i], incomingMonthRev)) {
+        daysByKey[dk] = days[i];
+      } else {
+        daysByKey[dk] = existingDay;
+      }
+    }
+    for (var prevKey in prevDaysByKey) {
+      if (
+        Object.prototype.hasOwnProperty.call(prevDaysByKey, prevKey) &&
+        !daysByKey[prevKey] &&
+        typeof prevDaysByKey[prevKey].revision === "number" &&
+        prevDaysByKey[prevKey].revision > incomingMonthRev
+      ) {
+        daysByKey[prevKey] = prevDaysByKey[prevKey];
+      }
     }
     self.state.monthCache[monthKey] = {
-      revision: res.data.revision || 0,
+      revision: Math.max(prevMonth ? prevMonth.revision || 0 : 0, incomingMonthRev),
       daysByKey: daysByKey
     };
     self.state.lastSyncAt = Date.now();
@@ -654,8 +734,11 @@ AppStoreContainer.prototype.loadDay = function (dayKey, params, callOptions) {
     }
     var prev = self.state.dayCache[dayKey];
     var items = req.cursor && prev ? prev.items.concat(res.data.items || []) : (res.data.items || []).slice();
+    var nextDaySummary = shouldReplaceDaySummary(prev && prev.day, res.data.day)
+      ? res.data.day
+      : prev.day;
     self.state.dayCache[dayKey] = {
-      day: res.data.day,
+      day: nextDaySummary,
       items: items,
       nextCursor: res.data.nextCursor || null
     };
@@ -663,7 +746,9 @@ AppStoreContainer.prototype.loadDay = function (dayKey, params, callOptions) {
     if (!self.state.monthCache[monthKey]) {
       self.state.monthCache[monthKey] = { revision: 0, daysByKey: {} };
     }
-    self.state.monthCache[monthKey].daysByKey[dayKey] = res.data.day;
+    if (shouldReplaceDaySummary(self.state.monthCache[monthKey].daysByKey[dayKey], res.data.day)) {
+      self.state.monthCache[monthKey].daysByKey[dayKey] = res.data.day;
+    }
     self.state.lastSyncAt = Date.now();
     self.emit();
     return res;
