@@ -59,13 +59,29 @@ class CloudBaseCleanupDb {
 
   async deleteDoc(collection, id) {
     try {
-      await this.db.collection(collection).doc(id).remove();
+      const res = await this.db.collection(collection).doc(id).remove();
+      if (res && res.stats && typeof res.stats.removed === "number") {
+        return res.stats.removed > 0;
+      }
+      return true;
     } catch (err) {
       if (err && /not exist|does not exist|cannot find/i.test(String(err.message || err.errMsg || ""))) {
-        return;
+        return false;
       }
       throw err;
     }
+  }
+
+  async deleteByFilter(collection, where, limit) {
+    if (limit !== undefined && limit <= 0) {
+      return 0;
+    }
+    let q = this.db.collection(collection).where(this._buildWhere(where));
+    if (limit) {
+      q = q.limit(limit);
+    }
+    const res = await q.remove();
+    return res && res.stats && typeof res.stats.removed === "number" ? res.stats.removed : 0;
   }
 
   async query(collection, options) {
@@ -227,6 +243,7 @@ exports.main = async (event) => {
   return runner(event, triggerContext);
 };
 
+exports.CloudBaseCleanupDb = CloudBaseCleanupDb;
 exports.createCleanupRunner = createCleanupRunner;
 exports.rebuildDailyStats = rebuildDailyStats;
 exports.replayDeletionManifest = replayDeletionManifest;

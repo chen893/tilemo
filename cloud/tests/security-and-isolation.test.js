@@ -300,8 +300,8 @@ function createMockCloudSdk(memoryDb, getWxContextFn) {
           return { stats: { updated: 1 } };
         },
         async remove() {
-          await memoryDb.deleteDoc(name, id);
-          return { stats: { removed: 1 } };
+          const existed = await memoryDb.deleteDoc(name, id);
+          return { stats: { removed: existed ? 1 : 0 } };
         }
       };
     },
@@ -323,6 +323,14 @@ function createMockCloudSdk(memoryDb, getWxContextFn) {
         async get() {
           const docs = await memoryDb.query(name, opts);
           return { data: docs };
+        },
+        async remove() {
+          const removed = await memoryDb.deleteByFilter(
+            name,
+            opts.where,
+            opts.limit > 0 ? opts.limit : undefined
+          );
+          return { stats: { removed } };
         }
       };
       return builder;

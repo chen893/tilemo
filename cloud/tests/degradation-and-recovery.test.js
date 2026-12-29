@@ -620,11 +620,42 @@ test("T13：备份恢复演练先重放 deletion_jobs 清单，彻底清除复�
     );
   }
 
-  // 4. 在开放查询前先执行 replayDeletionManifest 重放有效删除清单
-  const replayRes = await env.runCleanup(
+  // 4. 在开放查询前先执行 replayDeletionManifest 重放有效删除清单，并验证 preferences/accounts 直接按确定性 ID 删除
+  const queriedCollections = [];
+  const deleteByFilterCollections = [];
+  const directDeleteCalls = [];
+  const origQuery = env.db.query.bind(env.db);
+  const origDeleteByFilter = env.db.deleteByFilter.bind(env.db);
+  const origDeleteDoc = env.db.deleteDoc.bind(env.db);
+  const proxyDb = new Proxy(env.db, {
+    get(target, prop) {
+      if (prop === "query") {
+        return (col, opts) => {
+          queriedCollections.push(col);
+          return origQuery(col, opts);
+        };
+      }
+      if (prop === "deleteByFilter") {
+        return (col, where, limit) => {
+          deleteByFilterCollections.push(col);
+          return origDeleteByFilter(col, where, limit);
+        };
+      }
+      if (prop === "deleteDoc") {
+        return (col, id) => {
+          directDeleteCalls.push({ col, id });
+          return origDeleteDoc(col, id);
+        };
+      }
+      return target[prop];
+    }
+  });
+
+  const replayRes = await replayDeletionManifest(
     {
-      operation: "replayDeletionManifest",
-      manifest: deletionManifest
+      db: proxyDb,
+      manifest: deletionManifest,
+      nowFn: env.getNow
     },
     { triggerSource: "internal_admin" }
   );
@@ -634,7 +665,52 @@ test("T13：备份恢复演练先重放 deletion_jobs 清单，彻底清除复�
   assert.equal(replayRes.results[0].state, "completed");
   assert.equal(replayRes.results[0].removed.sessions, 2);
   assert.equal(replayRes.results[0].removed.dailyStats, 1);
+  assert.equal(replayRes.results[0].removed.preferences, 1);
   assert.equal(replayRes.results[0].removed.identities, 1);
+  assert.equal(replayRes.results[0].removed.accounts, 1);
+
+  assert.ok(!queriedCollections.includes("preferences"), "preferences 应使用直接删除与批量过滤兜底而不先查询");
+  assert.ok(!queriedCollections.includes("accounts"), "accounts 应使用直接删除与批量过滤兜底而不先查询");
+  assert.ok(deleteByFilterCollections.includes("preferences"), "preferences 应保留按所有权字段兜底批量清理");
+  assert.ok(deleteByFilterCollections.includes("accounts"), "accounts 应保留按所有权字段兜底批量清理");
+  assert.deepEqual(directDeleteCalls, [
+    { col: "preferences", id: `pref:${openA.data.accountId}:${openA.data.dataEpoch}` },
+    { col: "accounts", id: `acc:${openA.data.accountId}` }
+  ]);
+
+  // 幂等二次重放：已清除的 preferences/accounts 返回 removed 0
+  const replayAgain = await env.runCleanup(
+    {
+      operation: "replayDeletionManifest",
+      manifest: deletionManifest
+    },
+    { triggerSource: "internal_admin" }
+  );
+  assert.equal(replayAgain.ok, true);
+  assert.equal(replayAgain.results[0].removed.preferences, 0);
+  assert.equal(replayAgain.results[0].removed.accounts, 0);
+
+  // 非规范 ID 的恢复/历史 preferences 与 accounts 文档也应被兜底彻底清理，不得残留
+  await env.db.setDoc("preferences", `legacy_pref_noncanonical_${openA.data.accountId}`, {
+    userId: openA.data.accountId,
+    dataEpoch: openA.data.dataEpoch,
+    dailyGoalGroups: 3
+  });
+  await env.db.setDoc("accounts", `legacy_acc_noncanonical_${openA.data.accountId}`, {
+    userId: openA.data.accountId,
+    dataEpoch: openA.data.dataEpoch,
+    status: "active"
+  });
+  const replayNonCanonical = await env.runCleanup(
+    {
+      operation: "replayDeletionManifest",
+      manifest: deletionManifest
+    },
+    { triggerSource: "internal_admin" }
+  );
+  assert.equal(replayNonCanonical.ok, true);
+  assert.equal(replayNonCanonical.results[0].removed.preferences, 1);
+  assert.equal(replayNonCanonical.results[0].removed.accounts, 1);
 
   // 5. 核对用户 A 已彻底清除（含 identities 零残留），且用户 B 数据 100% 完好
   for (const col of ["identities", "accounts", "preferences", "sessions", "daily_stats"]) {
