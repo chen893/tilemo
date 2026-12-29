@@ -94,17 +94,20 @@ async function runTxWithRetry(db, maxRetries, fn) {
 async function fetchAllDailyStats(db, userId, dataEpoch) {
   const pageSize = 100;
   const all = [];
-  let skip = 0;
+  let lastDayKey = null;
   while (true) {
+    const where = { userId, dataEpoch };
+    if (lastDayKey !== null) {
+      where.dayKey = { $gt: lastDayKey };
+    }
     const batch = await db.query(COLLECTIONS.DAILY_STATS, {
-      where: { userId, dataEpoch },
+      where,
       orderBy: [["dayKey", "asc"]],
-      skip,
       limit: pageSize
     });
     all.push(...batch);
     if (batch.length < pageSize) break;
-    skip += pageSize;
+    lastDayKey = batch[batch.length - 1].dayKey;
   }
   return all;
 }
@@ -555,30 +558,38 @@ class TilemoService {
       preferencesSnapshot = formatPreferences(pref);
     }
 
-    const dailyStats = await fetchAllDailyStats(this.db, account.userId, dataEpoch);
-    const snapshotDailyGoals = dailyStats
-      .filter((d) => d.revision <= snapshotRevision)
-      .map(formatDayStat);
+    let snapshotDailyGoals = [];
+    if (!payload.cursor) {
+      const dailyStats = await fetchAllDailyStats(this.db, account.userId, dataEpoch);
+      snapshotDailyGoals = dailyStats
+        .filter((d) => d.revision <= snapshotRevision)
+        .map(formatDayStat);
+    }
 
-    const allSessions = await this.db.query(COLLECTIONS.SESSIONS, {
-      where: {
-        userId: account.userId,
-        dataEpoch,
-        revision: { $lte: snapshotRevision }
-      },
+    const limit = payload.limit;
+    const sessionWhere = {
+      userId: account.userId,
+      dataEpoch,
+      revision: { $lte: snapshotRevision }
+    };
+    if (payload.cursor) {
+      sessionWhere.$or = [
+        { revision: { $gt: afterRevision } },
+        { revision: afterRevision, sessionId: { $gt: afterSessionId } }
+      ];
+    }
+
+    const pageBatch = await this.db.query(COLLECTIONS.SESSIONS, {
+      where: sessionWhere,
       orderBy: [
         ["revision", "asc"],
         ["sessionId", "asc"]
-      ]
+      ],
+      limit: limit + 1
     });
 
-    const filtered = allSessions.filter(
-      (s) => s.revision > afterRevision || (s.revision === afterRevision && s.sessionId > afterSessionId)
-    );
-
-    const limit = payload.limit;
-    const hasMore = filtered.length > limit;
-    const pageItems = hasMore ? filtered.slice(0, limit) : filtered;
+    const hasMore = pageBatch.length > limit;
+    const pageItems = hasMore ? pageBatch.slice(0, limit) : pageBatch;
     const lastItem = pageItems.length > 0 ? pageItems[pageItems.length - 1] : null;
 
     const nextCursor =

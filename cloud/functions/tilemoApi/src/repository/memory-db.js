@@ -9,6 +9,12 @@ function deepClone(obj) {
 function matchesFilter(doc, filter) {
   if (!filter) return true;
   for (const [key, cond] of Object.entries(filter)) {
+    if (key === "$or") {
+      if (!Array.isArray(cond) || !cond.some((subFilter) => matchesFilter(doc, subFilter))) {
+        return false;
+      }
+      continue;
+    }
     const val = doc[key];
     if (cond !== null && typeof cond === "object" && !Array.isArray(cond)) {
       if ("$gte" in cond && !(val >= cond.$gte)) return false;
