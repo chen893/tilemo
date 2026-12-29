@@ -3,7 +3,8 @@
     "pages/home/home",
     "pages/train/train",
     "pages/history/history",
-    "pages/settings/settings"
+    "pages/settings/settings",
+    "pages/privacy/privacy"
   ],
   "window": {
     "navigationBarTitleText": "提了么",

@@ -81,12 +81,27 @@
   margin-bottom: 14rpx;
 }
 
+.consent-links {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8rpx 20rpx;
+  margin-left: -16rpx;
+}
+
 .consent-detail-link {
   justify-content: flex-start;
-  margin-left: -16rpx;
   font-size: 26rpx;
   font-weight: 600;
   color: var(--accent-text);
+}
+
+.consent-page-link {
+  justify-content: flex-start;
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--text-2);
 }
 
 .consent-check-row {

@@ -2,6 +2,26 @@
   margin-top: 0;
 }
 
+.section-label.is-danger {
+  color: var(--danger-text);
+}
+
+.block-head {
+  margin-bottom: 20rpx;
+}
+
+.plan-block {
+  padding: 24rpx 0 12rpx;
+}
+
+.theme-block {
+  padding: 24rpx 0 28rpx;
+}
+
+.export-block {
+  padding: 32rpx 0 28rpx;
+}
+
 .stepper {
   display: flex;
   align-items: center;
@@ -59,15 +79,9 @@
   color: var(--on-accent-btn);
 }
 
-.plan-hint {
-  margin-top: 6rpx;
-  font-size: 24rpx;
-  color: var(--text-3);
-}
-
-/* 外观分段控制器去掉冗余外层卡片 */
+/* 外观分段控制器嵌入本机体验卡片 */
 .theme-seg {
-  background: var(--card);
+  background: var(--paper-soft);
   border-color: var(--rule);
 }
 
@@ -103,10 +117,6 @@
   transform: translateX(40rpx);
 }
 
-.data-divider {
-  margin: 32rpx 0 0;
-}
-
 .card-hint {
   margin-top: 16rpx;
   font-size: 26rpx;
@@ -119,9 +129,56 @@
   font-weight: 700;
 }
 
+/* 危险操作区独立警示容器 */
+.danger-card {
+  border-color: var(--danger);
+}
+
+.danger-lead {
+  padding: 24rpx 0 20rpx;
+  font-size: 24rpx;
+  line-height: 1.55;
+  color: var(--danger-text);
+}
+
+.row-title-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12rpx;
+}
+
+.danger-badge {
+  display: inline-block;
+  padding: 2rpx 14rpx;
+  border-radius: 999rpx;
+  border: 2rpx solid var(--danger);
+  font-size: 22rpx;
+  font-weight: 700;
+  color: var(--danger-text);
+}
+
 .about {
-  margin-top: 56rpx;
+  margin-top: 48rpx;
   padding-bottom: 24rpx;
+}
+
+.about-link {
+  width: 100%;
+  justify-content: space-between;
+  padding: 0;
+  margin-bottom: 12rpx;
+}
+
+.about-link-text {
+  font-size: 24rpx;
+  color: var(--text-2);
+}
+
+.about-link-act {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--accent-text);
 }
 
 .about-line {
@@ -197,7 +254,7 @@
 }
 
 .deletion-box {
-  margin-top: 20rpx;
+  margin: 0 0 24rpx;
   padding: 22rpx 24rpx;
   border-radius: 20rpx;
   background: var(--paper-soft);

@@ -25,8 +25,13 @@
         </view>
       </view>
 
-      <view class="consent-detail-link tap-inline" bindtap="onToggleDetail">
-        {{showDetail ? '返回要点摘要' : '查看详细说明'}}
+      <view class="consent-links">
+        <view class="consent-detail-link tap-inline" bindtap="onToggleDetail">
+          {{showDetail ? '返回要点摘要' : '查看详细说明'}}
+        </view>
+        <view class="consent-page-link tap-inline" bindtap="onOpenPrivacyPage">
+          在独立页面阅读完整隐私指引 ›
+        </view>
       </view>
 
       <view class="consent-check-row" bindtap="onToggleAgree">
