@@ -1,433 +1,225 @@
-// 无 IDE 的本地冒烟测试：用最小 wx / Page / Component 运行时驱动页面逻辑。
+"use strict";
+
+// 无 IDE 的本地冒烟测试：复用共享合成云桥接层（直连内存版 tilemoApi），
+// 验证四页渲染、设备偏好、分享卡隐私与小熊猫 Canvas 2D 绘制链路。
+
+const fs = require("fs");
 const path = require("path");
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
-const ROOT = path.resolve(__dirname, "../../apps/miniprogram");
+const { createCloudBridge, MINIPROGRAM_ROOT } = require("./cloud-bridge");
 
-const storage = new Map();
-const files = new Map();
-const clipboard = [];
-const log = [];
-let pageCfg = null;
-let compCfg = null;
-
-global.wx = {
-  getAccountInfoSync: () => ({ miniProgram: { appId: "wx_smoke_appid", envVersion: "develop" } }),
-  getStorageSync: (k) => (storage.has(k) ? storage.get(k) : ""),
-  setStorageSync: (k, v) => storage.set(k, v),
-  removeStorageSync: (k) => storage.delete(k),
-  getStorageInfoSync: () => ({ keys: Array.from(storage.keys()) }),
-  setNavigationBarColor: () => {},
-  setBackgroundColor: () => {},
-  setTabBarStyle: () => {},
-  hideTabBar: () => {},
-  showTabBar: () => {},
-  getSystemInfoSync: () => ({ theme: "light" }),
-  getAppBaseInfo: () => ({ theme: "light" }),
-  onThemeChange: () => {},
-  vibrateShort: () => {},
-  showToast: (o) => log.push(["toast", o.title]),
-  showModal: (o) => o.success && o.success({ confirm: true }),
-  showActionSheet: (o) => o.success && o.success({ tapIndex: 0 }),
-  setClipboardData: (o) => { clipboard.push(o.data); if (o.success) o.success({}); },
-  switchTab: () => {},
-  createInnerAudioContext: () => ({
-    src: "",
-    volume: 1,
-    play() {},
-    stop() {},
-    destroy() {},
-    onError() {},
-  }),
-  setInnerAudioOption: () => {},
-  canvasToTempFilePath: (o) => o.success && o.success({ tempFilePath: "/tmp/card.png" }),
-  saveImageToPhotosAlbum: (o) => o.success && o.success({}),
-  getSetting: (o) => o.success && o.success({ authSetting: {} }),
-  env: { USER_DATA_PATH: "/tmp" },
-  getFileSystemManager: () => ({
-    writeFileSync: (name, data) => files.set(name, data),
-    readdirSync: () => Array.from(files.keys(), (name) => path.basename(name)),
-    unlinkSync: (name) => files.delete(name),
-  }),
-  shareFileMessage: (o) => { if (o.success) o.success({}); if (o.complete) o.complete({}); },
-};
-
-global.getApp = () => ({ globalData: {} });
-global.Page = (cfg) => { pageCfg = cfg; };
-global.App = (cfg) => { global.__app = cfg; };
-global.Component = (cfg) => { compCfg = cfg; };
-
-function makePage(relPath) {
-  pageCfg = null;
-  delete require.cache[require.resolve(path.join(ROOT, relPath))];
-  require(path.join(ROOT, relPath));
-  const cfg = pageCfg;
-  const inst = Object.assign({}, cfg);
-  inst.data = JSON.parse(JSON.stringify(cfg.data || {}));
-  inst.setData = function (patch, cb) {
-    Object.assign(this.data, patch);
-    if (cb) cb();
-  };
-  inst.selectComponent = (id) => stubComponent(id);
-  return inst;
-}
-
-function makeComponent(relPath) {
-  compCfg = null;
-  delete require.cache[require.resolve(path.join(ROOT, relPath))];
-  require(path.join(ROOT, relPath));
-  const cfg = compCfg;
-  const inst = Object.assign({}, cfg.methods);
-  inst.data = JSON.parse(JSON.stringify(cfg.data || {}));
-  inst.setData = function (patch, cb) {
-    Object.assign(this.data, patch);
-    if (cb) cb();
-  };
-  inst.triggerEvent = (name, detail) => log.push(["event", name, detail]);
-  if (cfg.lifetimes && cfg.lifetimes.attached) cfg.lifetimes.attached.call(inst);
-  inst.createSelectorQuery = () => ({
-    select: () => ({
-      fields: () => ({
-        exec: (cb) => {
-          const ctx = makeCtx();
-          cb([{ node: { width: 0, height: 0, getContext: () => ctx } }]);
-        },
-      }),
-    }),
-  });
-  return inst;
-}
-
-function makeCtx() {
-  const calls = [];
-  const noop = (name) => (...a) => calls.push([name, ...a]);
-  return new Proxy(
-    {
-      __calls: calls,
-      measureText: (t) => ({ width: String(t).length * 30 }),
-    },
-    {
-      get(target, prop) {
-        if (prop in target) return target[prop];
-        return noop(prop);
-      },
-      set(target, prop, v) {
-        target[prop] = v;
-        return true;
-      },
-    }
-  );
-}
+const bridge = createCloudBridge();
+const device = bridge.createDevice("smoke_device", { openId: "openid_syn_smoke_001" });
 
 let activePlayer = null;
 let activeShare = null;
-function stubComponent(id) {
+function selectStub(id) {
   if (id === "#player") return activePlayer;
   if (id === "#shareCard") return activeShare;
   return { start() {}, open() {} };
 }
 
 const results = [];
+const tasks = [];
 function check(name, fn) {
-  try {
-    fn();
-    results.push("PASS " + name);
-  } catch (e) {
-    results.push("FAIL " + name + " -> " + e.message + "\n" + (e.stack || "").split("\n").slice(1, 4).join("\n"));
-  }
+  tasks.push({ name, fn });
 }
 
-const core = require(path.join(ROOT, "lib/core.js"));
-const cloudEnv = require(path.join(ROOT, "config/cloud-env.js"));
-const cloudService = require(path.join(ROOT, "services/cloud.js"));
-const appStore = require(path.join(ROOT, "utils/app-store.js"));
+check("显式同意开启云端账号并提交 3 组训练（tilemo:wx:v1 命名空间）", async () => {
+  device.use();
+  const { appStore, core } = device;
+  const openRes = await appStore.openAccount({ consented: true });
+  assert.equal(openRes.ok, true, "显式同意开户应成功");
 
-// 冒烟环境注入内存云端 transport，验证页面与播放器在 P2 云端状态层下的完整渲染链路
-cloudEnv.setRuntimeEnvConfig({
-  functionName: "tilemoApi",
-  consentVersion: "2026-12-v1",
-  channels: {
-    develop: { envTier: "dev", envId: "smoke-dev-env", allowedAppIds: ["wx_smoke_appid"] },
-    trial: { envTier: "dev", envId: "smoke-dev-env", allowedAppIds: ["wx_smoke_appid"] },
-    release: { envTier: "prod", envId: "smoke-prod-env", allowedAppIds: ["wx_smoke_appid"] }
-  },
-  prodEnvIds: ["smoke-prod-env"]
-});
+  const nowMs = bridge.getNow();
+  const offsetMin = core.getLocalOffsetMin(new Date(nowMs));
+  const today = core.computeDayKey(nowMs, offsetMin);
 
-const smokeCloudSessions = [];
-let smokeGoalGroups = 3;
-cloudService.setTransport(({ envelope }) => {
-  const today = core.todayKey();
-  if (envelope.action === "account.open" || envelope.action === "account.resume") {
-    return Promise.resolve({
-      ok: true,
-      requestId: envelope.requestId,
-      data: {
-        accountId: "acct_smoke_001",
-        dataEpoch: "epoch_smoke_001",
-        epochChanged: false,
-        status: "active",
-        consentVersion: "2026-12-v1",
-        revision: 1,
-        created: true,
-        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
-        summary: {
-          today: { dayKey: today, goalGroups: smokeGoalGroups, completedCount: 0, partialCount: 0, revision: 1 },
-          streak: { current: 0, longest: 0 },
-          totals: { totalDays: 0, completedSessions: 0, partialSessions: 0, metDays: 0 }
-        }
-      }
+  for (let i = 0; i < 3; i += 1) {
+    const res = await appStore.submitSession({
+      sessionId: "ses_smoke_seed_" + i,
+      planId: "plan_beginner",
+      planVersion: 1,
+      endedAtMs: nowMs - (3 - i) * 60000,
+      offsetMin,
+      completedReps: 10,
+      durationSec: 60,
+      finished: true
     });
+    assert.equal(res.ok, true, "云端提交训练记录应成功");
+    assert.equal(res.state, "saved_cloud");
   }
-  if (envelope.action === "session.create") {
-    const d = envelope.data;
-    const dup = smokeCloudSessions.some((s) => s.sessionId === d.sessionId);
-    if (!dup) smokeCloudSessions.push(Object.assign({}, d, { dayKey: today }));
-    const completedCount = smokeCloudSessions.filter((s) => s.finished).length;
-    const partialCount = smokeCloudSessions.filter((s) => !s.finished).length;
-    return Promise.resolve({
-      ok: true,
-      requestId: envelope.requestId,
-      data: {
-        sessionId: d.sessionId,
-        duplicate: dup,
-        revision: smokeCloudSessions.length + 1,
-        day: { dayKey: today, goalGroups: smokeGoalGroups, completedCount, partialCount, revision: smokeCloudSessions.length + 1 }
-      }
-    });
-  }
-  if (envelope.action === "preferences.update") {
-    if (typeof envelope.data.dailyGoalGroups === "number") smokeGoalGroups = envelope.data.dailyGoalGroups;
-    return Promise.resolve({
-      ok: true,
-      requestId: envelope.requestId,
-      data: {
-        revision: 10,
-        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: envelope.data.defaultPlanId || "plan_beginner", version: (envelope.data.expectedVersion || 1) + 1, updatedAt: Date.now() }
-      }
-    });
-  }
-  if (envelope.action === "history.month") {
-    return Promise.resolve({
-      ok: true,
-      requestId: envelope.requestId,
-      data: {
-        revision: 3,
-        days: [{ dayKey: today, goalGroups: smokeGoalGroups, completedCount: 3, partialCount: 0, revision: 3 }]
-      }
-    });
-  }
-  if (envelope.action === "history.day") {
-    const cached = appStore.getContainer().state.dayCache[envelope.data.dayKey];
-    return Promise.resolve({
-      ok: true,
-      requestId: envelope.requestId,
-      data: {
-        day: (cached && cached.day) || { dayKey: envelope.data.dayKey, goalGroups: smokeGoalGroups, completedCount: 0, partialCount: 0, revision: 3 },
-        items: (cached && cached.items) || [],
-        nextCursor: null
-      }
-    });
-  }
-  if (envelope.action === "data.export") {
-    const cached = appStore.getContainer().state.dayCache[today];
-    return Promise.resolve({
-      ok: true,
-      requestId: envelope.requestId,
-      data: {
-        exportedAt: new Date().toISOString(),
-        snapshotRevision: 3,
-        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
-        summary: appStore.getState().summary,
-        dailyStats: cached && cached.day ? [cached.day] : [],
-        sessions: (cached && cached.items) || [],
-        nextCursor: null
-      }
-    });
-  }
-  return Promise.resolve({ ok: true, requestId: envelope.requestId, data: {} });
-});
 
-// 预置三条云端内存摘要与明细记录，覆盖连续 / 明细 / 热力（不写入旧 tgm:* 键）
-check("seed cloud view data", () => {
-  const container = appStore.getContainer();
-  const today = core.todayKey();
-  const now = Date.now();
-  const items = [0, 1, 2].map((i) => ({
-    sessionId: "ses_seed_" + i,
-    planId: "plan_beginner",
-    planVersion: 1,
-    endedAtMs: now - i * 60000,
-    offsetMin: core.getLocalOffsetMin(),
-    dayKey: today,
-    completedReps: 10,
-    durationSec: 60,
-    finished: true,
-    receivedAt: now,
-    revision: i + 1
-  }));
-  container._activateAccount("smoke-dev-env", {
-    accountId: "acct_smoke_001",
-    dataEpoch: "epoch_smoke_001",
-    status: "active",
-    consentVersion: "2026-12-v1",
-    revision: 3,
-    preferences: { dailyGoalGroups: 3, defaultPlanId: "plan_beginner", version: 1, updatedAt: now },
-    summary: {
-      today: { dayKey: today, goalGroups: 3, completedCount: 3, partialCount: 0, revision: 3 },
-      streak: { current: 1, longest: 1 },
-      totals: { totalDays: 1, completedSessions: 3, partialSessions: 0, metDays: 1 }
-    }
-  });
-  container.state.dayCache[today] = {
-    day: { dayKey: today, goalGroups: 3, completedCount: 3, partialCount: 0, revision: 3 },
-    items,
-    nextCursor: null
-  };
-  container.state.monthCache[today.slice(0, 7)] = {
-    revision: 3,
-    daysByKey: { [today]: container.state.dayCache[today].day }
-  };
+  const monthRes = await appStore.loadMonth(today.slice(0, 7));
+  assert.equal(monthRes.ok, true);
+  const dayRes = await appStore.loadDay(today);
+  assert.equal(dayRes.ok, true);
+  assert.equal(dayRes.data.items.length, 3);
+
+  const keys = device.getStorageKeys();
+  assert.ok(
+    keys.some((k) => k.startsWith("tilemo:wx:v1:")),
+    "本地元数据应写入 tilemo:wx:v1 命名空间"
+  );
+  assert.equal(
+    keys.filter((k) => k.startsWith("tgm:")).length,
+    0,
+    "严禁写入任何旧 tgm:* 键"
+  );
+
   const streak = appStore.getStore().getStreak();
-  if (streak.current < 1) throw new Error("连续天数没有算出来: " + JSON.stringify(streak));
+  assert.ok(streak.current >= 1, "达标后连续天数应 >= 1: " + JSON.stringify(streak));
 });
 
 check("home 页渲染", () => {
-  activePlayer = makeComponent("components/player/player.js");
-  activeShare = makeComponent("components/share-card/share-card.js");
-  const page = makePage("pages/home/home.js");
+  device.use();
+  activePlayer = device.makeComponent("components/player/player.js");
+  activeShare = device.makeComponent("components/share-card/share-card.js");
+  const page = device.makePage("pages/home/home.js", selectStub);
   page.onLoad();
   page.onShow();
-  if (!page.data.dateLabel) throw new Error("dateLabel 为空");
-  if (page.data.week.length !== 7) throw new Error("本周条不是 7 天");
-  if (page.data.done <= 0) throw new Error("今日组数为 0");
-  if (!page.data.ctaText) throw new Error("ctaText 为空");
-  if (!/^\/assets\/icons\/share(-d)?\.png$/.test(page.data.shareIcon)) throw new Error("分享图标路径不对: " + page.data.shareIcon);
+  assert.ok(page.data.dateLabel, "dateLabel 为空");
+  assert.equal(page.data.week.length, 7, "本周条不是 7 天");
+  assert.ok(page.data.done >= 3, "今日组数应 >= 3");
+  assert.ok(page.data.ctaText, "ctaText 为空");
+  assert.match(page.data.shareIcon, /^\/assets\/icons\/share(-d)?\.png$/, "分享图标路径不对");
   page.onShare();
   page.onStart();
   page.onPlayerClose({ detail: { finished: true, milestone: null } });
+  page.onUnload();
 });
 
 check("train 页渲染", () => {
-  const page = makePage("pages/train/train.js");
+  device.use();
+  const page = device.makePage("pages/train/train.js", selectStub);
   page.onLoad();
   page.onShow();
-  if (page.data.plans.length !== 4) throw new Error("方案数量不对");
-  if (!page.data.plans[0].idxLabel) throw new Error("缺序号");
+  assert.equal(page.data.plans.length, 4, "方案数量不对");
+  assert.ok(page.data.plans[0].idxLabel, "缺序号");
   page.onPick({ currentTarget: { dataset: { id: page.data.plans[1].id } } });
   page.onPlayerClose({ detail: { finished: true, milestone: { badge: "一周" } } });
+  page.onUnload();
 });
 
 check("history 页渲染 + 选日 + 翻月", () => {
-  activePlayer = makeComponent("components/player/player.js");
-  activeShare = makeComponent("components/share-card/share-card.js");
-  const page = makePage("pages/history/history.js");
+  device.use();
+  activePlayer = device.makeComponent("components/player/player.js");
+  activeShare = device.makeComponent("components/share-card/share-card.js");
+  const page = device.makePage("pages/history/history.js", selectStub);
   page.onLoad();
   page.onShow();
-  if (!page.data.cells.length) throw new Error("月历为空");
-  if (!page.data.totalSessions) throw new Error("总组数为 0");
-  const today = core.todayKey();
+  assert.ok(page.data.cells.length > 0, "月历为空");
+  assert.ok(page.data.totalSessions >= 3, "总组数应 >= 3");
+  const today = device.core.todayKey();
   page.onTapDay({ currentTarget: { dataset: { key: today } } });
-  if (!page.data.detail) throw new Error("没有弹出当天明细");
-  if (!page.data.detail.sessions.length) throw new Error("明细里没有训练记录");
+  assert.ok(page.data.detail, "没有弹出当天明细");
+  assert.ok(page.data.detail.sessions.length >= 3, "明细里没有训练记录");
   page.onPrevMonth();
   page.onNextMonth();
-  // 从记录页也能直接开练（对应移动端「去训练 →」）
   page.onGoTrain();
-  if (!activePlayer.data.visible) throw new Error("记录页点「去训练」没有开播放层");
+  assert.equal(activePlayer.data.visible, true, "记录页点「去训练」没有开播放层");
   activePlayer.metro.endEarly();
+  activePlayer.metro.dispose();
   page.onPlayerClose({ detail: { finished: true, share: "daily" } });
+  page.onUnload();
 });
 
-check("settings 页读写 + 主题切换", () => {
-  const page = makePage("pages/settings/settings.js");
+check("settings 页设备偏好读写 + 主题切换", () => {
+  device.use();
+  const page = device.makePage("pages/settings/settings.js", selectStub);
   page.onLoad();
   page.onShow();
   page.onPickTheme({ currentTarget: { dataset: { v: "dark" } } });
-  if (page.data.themeClass !== "t-dark") throw new Error("深色主题没生效");
+  assert.equal(page.data.themeClass, "t-dark", "深色主题没生效");
   page.onPickTheme({ currentTarget: { dataset: { v: "light" } } });
-  if (page.data.themeClass !== "") throw new Error("浅色主题没恢复");
+  assert.equal(page.data.themeClass, "", "浅色主题没恢复");
   const beforeSound = page.data.sound;
   page.onToggleSound();
-  if (page.data.sound === beforeSound) throw new Error("声音开关没切换");
+  assert.notEqual(page.data.sound, beforeSound, "声音开关没切换");
   page.onToggleHaptics();
   page.onToggleQuote();
   page.onResetDevicePrefs();
-  if (page.data.sound !== true) throw new Error("本机体验偏好重置未生效");
+  assert.equal(page.data.sound, true, "本机体验偏好重置未生效");
   page.onClearLocalCache();
   page.onUnload();
 });
 
-check("清理本机缓存保留本机偏好，并清理临时导出文件", () => {
-  const page = makePage("pages/settings/settings.js");
+check("清理本机缓存保留设备偏好，并清理 tilemo-export 临时导出文件", () => {
+  device.use();
+  const page = device.makePage("pages/settings/settings.js", selectStub);
   page.onLoad();
-  files.set("/tmp/tilemo-export-2026-01-01.json", "{}");
-  files.set("/tmp/tgm-data-2026-01-01.json", "{}");
-  files.set("/tmp/other.json", "{}");
+  const dir = device.wx.env.USER_DATA_PATH;
+  device.files.set(dir + "/tilemo-export-2026-12-29.json", "{}");
+  device.files.set(dir + "/tilemo-export-2026-12-29-part1-of-2.json", "{}");
+  device.files.set(dir + "/other.json", "{}");
   page.onClearLocalCache();
-  assert.deepEqual(Array.from(files.keys()), ["/tmp/other.json"]);
-  files.clear();
+  assert.deepEqual(Array.from(device.files.keys()), [dir + "/other.json"]);
+  device.files.clear();
   page.onUnload();
 });
 
 check("普通转发不使用预览过的训练卡", () => {
+  device.use();
   for (const name of ["home", "train", "history"]) {
-    const page = makePage(`pages/${name}/${name}.js`);
+    const page = device.makePage(`pages/${name}/${name}.js`, selectStub);
     page.cardImage = "/tmp/previous-card.png";
     const image = page.onShareAppMessage({ from: "menu" }).imageUrl;
     assert.ok(image && image.startsWith("/assets/"));
   }
 });
 
-check("player 走完一整组（云端提交幂等）", () => {
-  const store = appStore.getStore();
+check("player 走完一整组（异步云端提交）", async () => {
+  device.use();
+  const store = device.appStore.getStore();
   const plan = store.getPlans()[0];
-  const player = makeComponent("components/player/player.js");
+  const player = device.makeComponent("components/player/player.js");
   player.start(plan);
-  if (!player.data.visible) throw new Error("覆盖层没打开");
-  if (!player.currentSessionId) throw new Error("未生成稳定 sessionId");
+  assert.equal(player.data.visible, true, "覆盖层没打开");
+  assert.ok(player.currentSessionId, "未生成稳定 sessionId");
   player.metro.beginRunning();
-  if (player.data.stage !== "breath") throw new Error("准备阶段没推进到呼吸");
+  assert.equal(player.data.stage, "breath", "准备阶段没推进到呼吸");
   player.onTogglePause();
-  if (!player.data.paused) throw new Error("暂停没生效");
+  assert.equal(player.data.paused, true, "暂停没生效");
   player.onTogglePause();
   player.metro.finishAll(true);
-  if (!player.sessionSubmitted) throw new Error("完成一组未标记已提交");
+  assert.equal(player.sessionSubmitted, true, "完成一组未标记已提交");
+  if (player.lastSubmitPromise) await player.lastSubmitPromise;
+  assert.equal(player.data.saveState, "saved_cloud");
   player.onDoneOk();
   player.metro.dispose();
 });
 
-async function shareCheck() {
-  const store = appStore.getStore();
+check("分享卡三种类型绘制", async () => {
+  device.use();
+  const store = device.appStore.getStore();
   const settings = store.getSettings();
-  const shareLib = require(path.join(ROOT, "lib/share.js"));
-  const comp = makeComponent("components/share-card/share-card.js");
+  const comp = device.makeComponent("components/share-card/share-card.js");
   for (const type of ["daily", "review", "milestone"]) {
     const opts = { type, theme: "dark", quoteIndex: 3 };
-    if (type === "milestone") opts.milestone = core.STREAK_MILESTONES[2];
-    const card = shareLib.buildCardData(store, settings, opts);
+    if (type === "milestone") opts.milestone = device.core.STREAK_MILESTONES[2];
+    const card = device.share.buildCardData(store, settings, opts);
     comp.open(card);
     await new Promise((r) => setTimeout(r, 120));
-    if (!comp.tempPath) throw new Error(type + " 卡没生成图片");
-    if (!card.headline) throw new Error(type + " 卡没有标题");
+    assert.ok(comp.tempPath, type + " 卡没生成图片");
+    assert.ok(card.headline, type + " 卡没有标题");
   }
   comp.onSave();
-  results.push("PASS 分享卡三种类型绘制");
-}
+});
 
-async function sharePrivacyCheck() {
-  const card = makeComponent("components/share-card/share-card.js");
+check("转发只使用当前已生成的卡片", async () => {
+  device.use();
+  const card = device.makeComponent("components/share-card/share-card.js");
   activeShare = card;
-  const page = makePage("pages/home/home.js");
-  const store = appStore.getStore();
-  const data = require(path.join(ROOT, "lib/share.js")).buildCardData(store, store.getSettings(), { type: "review" });
+  const page = device.makePage("pages/home/home.js", selectStub);
+  const store = device.appStore.getStore();
+  const data = device.share.buildCardData(store, store.getSettings(), { type: "review" });
   const menu = { from: "menu" };
   const cover = page.onShareAppMessage(menu).imageUrl;
   const cardButton = (version) => ({ from: "button", target: { dataset: { cardVersion: version } } });
-  const exportCanvas = wx.canvasToTempFilePath;
+  const exportCanvas = device.wx.canvasToTempFilePath;
   const pending = [];
   try {
-    wx.canvasToTempFilePath = (options) => pending.push(options);
+    device.wx.canvasToTempFilePath = (options) => pending.push(options);
     card.open(data);
     await new Promise((resolve) => setTimeout(resolve, 120));
     assert.equal(pending.length, 1);
@@ -446,66 +238,51 @@ async function sharePrivacyCheck() {
     card.close();
     assert.equal(page.onShareAppMessage(button).imageUrl, cover);
   } finally {
-    wx.canvasToTempFilePath = exportCanvas;
+    device.wx.canvasToTempFilePath = exportCanvas;
   }
-  results.push("PASS 转发只使用当前已生成的卡片");
-}
-
-check("里程碑识别", () => {
-  if (!core.detectStreakMilestone(0, 1)) throw new Error("DAY 1 未识别");
-  if (!core.detectStreakMilestone(6, 7)) throw new Error("DAY 7 未识别");
-  if (core.detectStreakMilestone(7, 8)) throw new Error("不该命中");
 });
 
-// 静态与运行时回归：小熊猫 Canvas 2D 舞台挂载与绘制链路
+check("里程碑识别", () => {
+  assert.ok(device.core.detectStreakMilestone(0, 1), "DAY 1 未识别");
+  assert.ok(device.core.detectStreakMilestone(6, 7), "DAY 7 未识别");
+  assert.equal(device.core.detectStreakMilestone(7, 8), null, "不该命中");
+});
+
 check("小熊猫 Canvas 2D 动画舞台与绘制链路正常", () => {
-  const fs = require("fs");
-  const wxml = fs.readFileSync(path.join(ROOT, "components/player/player.wxml"), "utf8");
-  const js = fs.readFileSync(path.join(ROOT, "components/player/player.js"), "utf8");
-  const panda = require(path.join(ROOT, "lib/panda"));
-  if (!/canvas[^>]*type="2d"[^>]*id="pandaCanvas"/.test(wxml)) {
-    throw new Error("player.wxml 缺少 type=2d 的 #pandaCanvas");
-  }
-  if (!js.includes("initPandaCanvas") || !js.includes("scheduleRetry")) {
-    throw new Error("player.js 缺少 Canvas 2D 初始化重试逻辑");
-  }
+  const wxml = fs.readFileSync(path.join(MINIPROGRAM_ROOT, "components/player/player.wxml"), "utf8");
+  const js = fs.readFileSync(path.join(MINIPROGRAM_ROOT, "components/player/player.js"), "utf8");
+  const panda = require(path.join(MINIPROGRAM_ROOT, "lib/panda"));
+  assert.match(wxml, /canvas[^>]*type="2d"[^>]*id="pandaCanvas"/, "player.wxml 缺少 type=2d 的 #pandaCanvas");
+  assert.ok(js.includes("initPandaCanvas") && js.includes("scheduleRetry"), "player.js 缺少 Canvas 2D 初始化重试逻辑");
   const engine = new panda.PandaEngine();
-  engine.sync({ stage: "breath", state: "running", phase: "contract", remaining: 3, startedReps: 1, contractSec: 3, relaxSec: 3 });
+  engine.sync({
+    stage: "breath",
+    state: "running",
+    phase: "contract",
+    remaining: 3,
+    startedReps: 1,
+    contractSec: 3,
+    relaxSec: 3
+  });
   const frame = engine.step(0.032, "light");
-  if (!(frame.lift >= 0 && frame.lift <= 1)) throw new Error("PandaEngine step 返回异常 lift");
-  const noop = () => {};
-  const mockCtx = {
-    save: noop, restore: noop, clearRect: noop, scale: noop, translate: noop, rotate: noop,
-    beginPath: noop, closePath: noop, moveTo: noop, lineTo: noop, quadraticCurveTo: noop,
-    bezierCurveTo: noop, arc: noop, ellipse: noop, fill: noop, stroke: noop, clip: noop,
-    setLineDash: noop,
-    createRadialGradient: () => ({ addColorStop: noop })
-  };
+  assert.ok(frame.lift >= 0 && frame.lift <= 1, "PandaEngine step 返回异常 lift");
+  const mockCtx = bridge.makeCanvasCtx();
   panda.drawPandaCanvas(mockCtx, 240, frame, "light");
   panda.drawPandaCanvas(mockCtx, 240, frame, "dark");
 });
 
-shareCheck()
-  .catch((e) => results.push("FAIL 分享卡三种类型绘制 -> " + e.message))
-  .then(sharePrivacyCheck)
-  .catch((e) => results.push("FAIL 转发只使用当前已生成的卡片 -> " + e.message))
-  .then(() => {
-    console.log(results.join("\n"));
-    console.log("\n日志:", JSON.stringify(log.slice(0, 12)));
-    const p2Run = spawnSync(process.execPath, [path.join(__dirname, "p2-cloud.js")], {
-      stdio: "inherit"
-    });
-    const p3Run = spawnSync(process.execPath, [path.join(__dirname, "p3-pages.js")], {
-      stdio: "inherit"
-    });
-    const privacyRun = spawnSync(process.execPath, [path.join(__dirname, "cloud-store-privacy.js")], {
-      stdio: "inherit"
-    });
-    // Metro 的 interval 还挂着，主动退出，避免命令行挂死
-    const failed =
-      results.filter((r) => r.startsWith("FAIL")).length +
-      (p2Run.status || 0) +
-      (p3Run.status || 0) +
-      (privacyRun.status || 0);
-    setTimeout(() => process.exit(failed ? 1 : 0), 20);
-  });
+(async () => {
+  for (const task of tasks) {
+    try {
+      await task.fn();
+      results.push("PASS " + task.name);
+    } catch (e) {
+      results.push(
+        "FAIL " + task.name + " -> " + e.message + "\n" + (e.stack || "").split("\n").slice(1, 4).join("\n")
+      );
+    }
+  }
+  console.log(results.join("\n"));
+  const failed = results.filter((r) => r.startsWith("FAIL")).length;
+  setTimeout(() => process.exit(failed ? 1 : 0), 20);
+})();

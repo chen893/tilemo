@@ -74,3 +74,14 @@ pnpm exec eas build --profile development --platform ios   # 先跑通一次
 |---|---|---|---|
 | 移动 iOS/Android | push `v*` tag 或手动 | expo.dev Builds | `EXPO_TOKEN`(+ EAS projectId) |
 | 网页 | push `main` | Vercel 项目页 | 无需 secret(Vercel 原生集成) |
+| 微信小程序（CloudBase v1） | 手动按手册部署云函数与体验/正式版 | 腾讯云 CloudBase / 微信公众平台 | 仅在控制台注入 AppID 白名单与 HMAC 密钥（严禁入库） |
+
+---
+
+## 3. 微信小程序（微信云开发 CloudBase v1）
+
+微信小程序端（`apps/miniprogram`）与微信云开发后端（`cloud/functions/tilemoApi`、`cloud/functions/tilemoCleanup`）涉及建库、安全规则锁死、索引、三通道环境隔离、只读止血降级与带删除清单重放的备份恢复演练，请勿直接按移动/网页端流程操作，统一查阅独立运维与验收手册：
+
+- **发布、通道隔离、降级开关与备份恢复回滚手册**：[`docs/miniprogram-release-runbook.md`](./docs/miniprogram-release-runbook.md)
+- **v1 云端与双机真机验收手册（含 T01–T13 三态矩阵）**：[`docs/miniprogram-acceptance.md`](./docs/miniprogram-acceptance.md)
+- **本地全量合成校验入口**：发布前在仓库根目录运行 `pnpm check:miniprogram:all`（串联小程序渲染、Canvas 2D、T01–T13 客户端云端合成链路、契约与云函数测试）。
