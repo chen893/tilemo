@@ -1,0 +1,113 @@
+<view class="page {{themeClass}}">
+  <view class="screen">
+    <view class="section-label is-first">云端记录单独同意与隐私说明</view>
+    <view class="card">
+      <view class="status-pill {{cloudReady ? 'is-on' : ''}}">
+        {{hasPendingDeletion ? '删除流程进行中' : (cloudReady ? '已开启云端记录' : '未开启云端记录')}}
+      </view>
+      <view class="lead-copy">
+        开启后，我们会将训练时间、方案、次数、时长和完成情况保存到微信云开发，按当前微信账号恢复记录。你可以在设置中导出或删除。暂不开启也能训练，本次结果不会保存。
+      </view>
+
+      <view class="detail-toggle" bindtap="onToggleDetails">
+        {{showDetails ? '收起详细说明' : '查看详细说明'}}
+      </view>
+
+      <view class="details-box" wx:if="{{showDetails}}">
+        <view class="detail-item">
+          <view class="detail-title">1. 上传字段与最小化范围</view>
+          <view class="detail-body">
+            仅上传训练方案 ID 与版本、完成次数、有效训练时长、完成状态（完整/部分）、结束时间与时区偏移，以及每日目标与默认方案偏好。不会上传训练过程中的逐秒节拍；音效、触感、每日一句与外观主题作为设备偏好保存在本机，不参与跨设备恢复。导出文件与前端日志不包含微信 OpenID、身份映射表或访问凭据。
+          </view>
+        </view>
+        <view class="detail-item">
+          <view class="detail-title">2. 处理目的与敏感个人信息保护</view>
+          <view class="detail-body">
+            盆底肌训练记录与身份关联后可能反映个人健康状况，我们按敏感个人信息标准采取严格保护措施，仅用于为你保存本人训练历史、统计连续天数与热力图，以及同一微信账号换机恢复已确认记录。服务端使用内部随机用户 ID 与数据代次隔离业务数据，不与其他用户共享。
+          </view>
+        </view>
+        <view class="detail-item">
+          <view class="detail-title">3. 保存期限</view>
+          <view class="detail-body">
+            仅在你持续使用云端记录功能的必要期间保存训练明细与统计汇总。当你主动撤回同意并删除云端记录，或账号长期停用达到公开保留期限后，将按流程清理云端业务数据。
+          </view>
+        </view>
+        <view class="detail-item">
+          <view class="detail-title">4. 备份到期与删除时限</view>
+          <view class="detail-body">
+            确认撤回并删除后，服务端将立即冻结写入并使原数据代次失效，后台清理任务按代次分批删除训练明细、每日统计、云端偏好与身份映射，并在公开删除时限内完成。云端灾备副本按公开周期自动到期；若发生恢复，会先重放有效删除清单，确保已删除数据不被复活。依法必要的最小审计记录与限时删除状态回执按规定期限留存并在到期后销毁。
+          </view>
+        </view>
+        <view class="detail-item">
+          <view class="detail-title">5. 隐私联系渠道</view>
+          <view class="detail-body">
+            如对个人信息处理、导出、删除或合规事项有疑问，可通过「提了么」运营主体公开的隐私联系渠道及项目主页（github.com/chen893/tilemo）提交反馈，我们将在核验身份后的法定时限内响应处理。
+          </view>
+        </view>
+        <view class="detail-item">
+          <view class="detail-title">6. 未成年人处理策略</view>
+          <view class="detail-body">
+            本小程序主要面向成年用户的日常盆底肌自我训练。未满 14 周岁的未成年人需在监护人明示同意与指导下使用；如发现未经监护人同意收集的相关信息，我们将及时核实并删除。
+          </view>
+        </view>
+      </view>
+
+      <view class="consent-block" wx:if="{{!cloudReady && !hasPendingDeletion}}">
+        <view class="checkbox-row" bindtap="onToggleAgree">
+          <view class="checkbox-box {{agreed ? 'is-checked' : ''}}">
+            <text wx:if="{{agreed}}">✓</text>
+          </view>
+          <view class="checkbox-text">
+            我已阅读并理解上述隐私说明，单独同意将训练记录与账号偏好保存至微信云开发（版本 {{consentVersion}}）
+          </view>
+        </view>
+
+        <view class="action-stack">
+          <view class="btn-primary {{agreed && !opening ? '' : 'is-disabled-btn'}}" bindtap="onEnableCloud">
+            {{opening ? '正在开启…' : '开启云端记录'}}
+          </view>
+          <view class="btn-ghost" bindtap="onDeclineCloud">暂不开启</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="section-label">撤回并删除云端记录</view>
+    <view class="card">
+      <view class="delete-scope">
+        删除范围：全部云端训练明细、按日统计汇总、云端每日目标与默认方案，以及当前数据代次的身份关联。删除完成后，旧代次永久失效，重新开启将从空库开始。
+      </view>
+      <view class="pending-notice">
+        当前本机待提交记录：{{pendingCount}} 条{{pendingCount > 0 ? '（确认删除后将停止上传并随清理完成移除）' : ''}}
+      </view>
+
+      <view class="completed-banner" wx:if="{{deletionCompletedNotice}}">
+        {{deletionCompletedNotice}}
+      </view>
+
+      <view class="deletion-status-card" wx:if="{{hasPendingDeletion}}">
+        <view class="status-row">
+          <view class="status-title">删除状态</view>
+          <view class="status-tag is-{{deletionStateTone}}">{{deletionStateLabel}}</view>
+        </view>
+        <view class="status-detail">{{deletionStateDetail}}</view>
+        <view class="status-job" wx:if="{{deletionJobId}}">任务编号：{{deletionJobId}}</view>
+        <view class="btn-deep status-refresh-btn" bindtap="onRefreshDeletionStatus">
+          {{checkingStatus ? '正在核验与刷新…' : (deletionState === 'queued_offline' ? '恢复联网后优先提交删除' : '刷新删除进度')}}
+        </view>
+      </view>
+
+      <view class="action-stack" wx:if="{{cloudReady && !hasPendingDeletion}}">
+        <view class="btn-deep {{exporting ? 'is-disabled' : ''}}" bindtap="onExportBeforeDelete">
+          {{exporting ? '正在导出云端备份…' : '先导出备份'}}
+        </view>
+        <view class="btn-danger {{deleting ? 'is-disabled-btn' : ''}}" bindtap="onRequestDelete">
+          {{deleting ? '正在提交删除…' : '撤回并删除云端记录'}}
+        </view>
+      </view>
+
+      <view class="muted-note" wx:if="{{!cloudReady && !hasPendingDeletion}}">
+        当前为未开启云端记录模式，无可删除的云端记录。
+      </view>
+    </view>
+  </view>
+</view>

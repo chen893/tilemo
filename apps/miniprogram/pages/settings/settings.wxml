@@ -1,40 +1,55 @@
 <view class="page {{themeClass}}">
   <view class="screen">
-    <view class="section-label is-first">每日目标</view>
-    <view class="card group">
+    <view class="section-label is-first">云端账号偏好</view>
+    <view class="cloud-banner" wx:if="{{!cloudReady}}">
+      <view class="cloud-banner-text">
+        {{hasPendingDeletion ? '云端账号正在执行撤回删除，云端偏好已锁定。' : '当前为未开启云端记录模式，仅可修改本机设备偏好。'}}
+      </view>
+      <view class="cloud-banner-link" bindtap="onOpenPrivacy">
+        {{hasPendingDeletion ? '查看删除进度 →' : '隐私说明与开启 →'}}
+      </view>
+    </view>
+
+    <view class="card group {{cloudReady ? '' : 'is-disabled-card'}}">
       <view class="row">
         <view class="row-main">
-          <view class="row-title">每天几组</view>
-          <view class="row-sub">连续达标即计入连续天数</view>
+          <view class="row-title">每日目标（每天几组）</view>
+          <view class="row-sub">连续达标即计入连续天数，跨设备同步</view>
         </view>
-        <view class="stepper">
-          <view class="step {{goal <= 1 ? 'is-off' : ''}}" bindtap="onGoalMinus">−</view>
+        <view class="stepper {{!cloudReady || prefSaving ? 'is-locked' : ''}}">
+          <view class="step {{goal <= 1 || !cloudReady || prefSaving ? 'is-off' : ''}}" bindtap="onGoalMinus">−</view>
           <view class="step-value">{{goal}}</view>
-          <view class="step {{goal >= 8 ? 'is-off' : ''}}" bindtap="onGoalPlus">+</view>
+          <view class="step {{goal >= 8 || !cloudReady || prefSaving ? 'is-off' : ''}}" bindtap="onGoalPlus">+</view>
         </view>
       </view>
-    </view>
-
-    <view class="section-label">默认方案</view>
-    <view class="card">
-      <view class="plan-grid">
-        <view
-          class="plan-chip {{item.active ? 'is-on' : ''}}"
-          wx:for="{{plans}}"
-          wx:key="id"
-          bindtap="onPickPlan"
-          data-id="{{item.id}}"
-        >{{item.name}}</view>
+      <view class="inline-notice" wx:if="{{goalNextDayNotice}}">{{goalNextDayNotice}}</view>
+      <view class="divider"></view>
+      <view class="plan-block">
+        <view class="row-title">默认方案</view>
+        <view class="plan-grid">
+          <view
+            class="plan-chip {{item.active ? 'is-on' : ''}} {{!cloudReady || prefSaving ? 'is-off' : ''}}"
+            wx:for="{{plans}}"
+            wx:key="id"
+            bindtap="onPickPlan"
+            data-id="{{item.id}}"
+          >{{item.name}}</view>
+        </view>
+        <view class="plan-hint">用于今日页一键开练，随云端账号同步</view>
       </view>
-      <view class="plan-hint">用于今日页一键开练</view>
+      <view class="pref-feedback" wx:if="{{prefSaving}}">正在保存到云端…</view>
+      <view class="pref-error-row" wx:if="{{prefError}}">
+        <view class="pref-error-text">{{prefError}}</view>
+        <view class="pref-retry-btn" bindtap="onRetryPrefSave">重试</view>
+      </view>
     </view>
 
-    <view class="section-label">体验</view>
+    <view class="section-label">本机设备偏好</view>
     <view class="card group">
       <view class="row" bindtap="onToggleSound">
         <view class="row-main">
           <view class="row-title">声音</view>
-          <view class="row-sub">收 / 放 切换时播放轻提示音</view>
+          <view class="row-sub">收 / 放 切换时播放轻提示音（仅本机）</view>
         </view>
         <view class="sw {{sound ? 'is-on' : ''}}"><view class="sw-knob"></view></view>
       </view>
@@ -42,7 +57,7 @@
       <view class="row" bindtap="onToggleHaptics">
         <view class="row-main">
           <view class="row-title">触感反馈</view>
-          <view class="row-sub">阶段切换时轻震一下</view>
+          <view class="row-sub">阶段切换时轻震一下（仅本机）</view>
         </view>
         <view class="sw {{haptics ? 'is-on' : ''}}"><view class="sw-knob"></view></view>
       </view>
@@ -50,39 +65,96 @@
       <view class="row" bindtap="onToggleQuote">
         <view class="row-main">
           <view class="row-title">每日一句</view>
-          <view class="row-sub">首页显示一句鼓励</view>
+          <view class="row-sub">首页显示一句鼓励（仅本机）</view>
         </view>
         <view class="sw {{dailyQuote ? 'is-on' : ''}}"><view class="sw-knob"></view></view>
       </view>
-    </view>
-
-    <view class="section-label">外观</view>
-    <view class="seg theme-seg">
-      <view
-        class="seg-item {{themeValue === item.v ? 'is-on' : ''}}"
-        wx:for="{{themeOpts}}"
-        wx:key="v"
-        bindtap="onPickTheme"
-        data-v="{{item.v}}"
-      >{{item.label}}</view>
-    </view>
-
-    <view class="section-label">数据</view>
-    <view class="card">
-      <view class="btn-deep {{hasLogs ? '' : 'is-disabled'}}" bindtap="onExport">导出我的数据</view>
-      <view class="card-hint">{{storageHint}}</view>
-      <view class="divider data-divider"></view>
-      <view class="row" bindtap="onClear">
-        <view class="row-main">
-          <view class="row-title">清空记录与设置</view>
-          <view class="row-sub">删除后无法恢复，建议先导出备份</view>
+      <view class="divider"></view>
+      <view class="theme-block">
+        <view class="row-title">外观主题</view>
+        <view class="seg theme-seg">
+          <view
+            class="seg-item {{themeValue === item.v ? 'is-on' : ''}}"
+            wx:for="{{themeOpts}}"
+            wx:key="v"
+            bindtap="onPickTheme"
+            data-v="{{item.v}}"
+          >{{item.label}}</view>
         </view>
-        <view class="row-action danger">清空</view>
+      </view>
+      <view class="divider"></view>
+      <view class="row" bindtap="onResetDevicePrefs">
+        <view class="row-main">
+          <view class="row-title">重置本机偏好</view>
+          <view class="row-sub">恢复当前手机的音效、触感、每日一句与主题默认设置</view>
+        </view>
+        <view class="row-action">重置</view>
       </view>
     </view>
 
-    <view class="section-label">开源</view>
+    <view class="section-label">数据与同步</view>
+    <view class="card sync-card">
+      <view class="sync-head">
+        <view class="sync-badge is-{{syncStatusTone}}">{{syncStatusLabel}}</view>
+        <view class="sync-retry" bindtap="onRetrySync">
+          {{syncing ? '处理中…' : (cloudReady || hasPendingDeletion ? '手动重试' : '去开启')}}
+        </view>
+      </view>
+      <view class="sync-meta">
+        <view class="sync-meta-item">待提交记录：{{pendingCount}} 条</view>
+        <view class="sync-meta-item">最近同步：{{lastSyncLabel}}</view>
+      </view>
+      <view class="sync-hint">{{syncStatusHint}}</view>
+    </view>
+
+    <view class="card data-card">
+      <view class="btn-deep {{cloudReady && !exporting ? '' : 'is-disabled'}}" bindtap="onExport">
+        {{exporting ? '正在生成云端快照…' : '导出云端记录'}}
+      </view>
+      <view class="card-hint">{{cloudSummaryHint}}</view>
+
+      <view class="divider data-divider"></view>
+      <view class="row" bindtap="onClearLocalCache">
+        <view class="row-main">
+          <view class="row-title">清理本机缓存</view>
+          <view class="row-sub">仅清理页面内存视图与临时导出文件，保留待提交队列与云端记录</view>
+        </view>
+        <view class="row-action">清理</view>
+      </view>
+
+      <view class="divider"></view>
+      <view class="row" bindtap="onDiscardPending">
+        <view class="row-main">
+          <view class="row-title">丢弃待提交记录</view>
+          <view class="row-sub">
+            {{pendingCount > 0 ? '当前有 ' + pendingCount + ' 条未上传记录，丢弃后无法找回' : '当前没有待提交记录'}}
+          </view>
+        </view>
+        <view class="row-action {{pendingCount > 0 ? 'danger' : 'muted-action'}}">丢弃</view>
+      </view>
+
+      <view class="divider"></view>
+      <view class="row" bindtap="onOpenDeletePage">
+        <view class="row-main">
+          <view class="row-title">撤回并删除云端记录</view>
+          <view class="row-sub">
+            {{cloudReady || hasPendingDeletion ? '撤回单独同意并删除全部云端训练历史与偏好' : '当前为未开启云端记录模式'}}
+          </view>
+        </view>
+        <view class="row-action {{cloudReady || hasPendingDeletion ? 'danger' : 'muted-action'}}">前往</view>
+      </view>
+    </view>
+
+    <view class="section-label">隐私与开源</view>
     <view class="card group">
+      <view class="row" bindtap="onOpenPrivacy">
+        <view class="row-main">
+          <view class="row-title">隐私说明与单独同意</view>
+          <view class="row-sub">查看上传字段、保存期限、删除时限与云端记录授权</view>
+        </view>
+        <view class="row-action">查看</view>
+      </view>
+      <view class="divider"></view>
       <view class="row" bindtap="onGithub">
         <view class="row-main">
           <view class="row-title">GitHub · 欢迎 Star</view>
@@ -94,7 +166,8 @@
 
     <view class="about">
       <view class="about-line">提了么 {{version}}</view>
-      <view class="about-line">数据保存在本机，只有你打开小程序时才会读取。</view>
+      <view class="about-line">开启云端记录后，训练明细与账号偏好保存在微信云开发并支持换机恢复；音效、触感、主题与待提交队列保存在本机。</view>
+      <view class="about-link" bindtap="onOpenPrivacy">查看完整隐私说明与数据管理 →</view>
     </view>
   </view>
 </view>
