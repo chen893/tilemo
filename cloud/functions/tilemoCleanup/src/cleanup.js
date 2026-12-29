@@ -105,13 +105,34 @@ function assertInternalCaller(triggerContext, requiredRole) {
 
 const DEFAULT_DELETE_CONCURRENCY = 10;
 
-async function deleteCollectionByFilterInBatches(db, collection, where, batchSize) {
+async function deleteCollectionByFilterInBatches(db, collection, where, batchSize, onDeleted) {
   let deleted = 0;
+  const reportDeleted = (count) => {
+    if (!count || count <= 0) return;
+    deleted += count;
+    if (typeof onDeleted === "function") {
+      onDeleted(count);
+    }
+  };
+
   if (typeof db.deleteByFilter === "function") {
     while (true) {
-      const removed = await db.deleteByFilter(collection, where, batchSize);
+      let removed;
+      try {
+        removed = await db.deleteByFilter(collection, where, batchSize);
+      } catch (err) {
+        const partial =
+          err && typeof err === "object" && Number.isInteger(err.deletedCount) && err.deletedCount > 0
+            ? err.deletedCount
+            : 0;
+        reportDeleted(partial);
+        if (err && typeof err === "object") {
+          err.deletedCount = deleted;
+        }
+        throw err;
+      }
       if (!removed || removed <= 0) break;
-      deleted += removed;
+      reportDeleted(removed);
       if (removed < batchSize) break;
     }
     return deleted;
@@ -126,8 +147,27 @@ async function deleteCollectionByFilterInBatches(db, collection, where, batchSiz
     if (!docs || docs.length === 0) break;
     for (let i = 0; i < docs.length; i += concurrency) {
       const chunk = docs.slice(i, i + concurrency);
-      await Promise.all(chunk.map((doc) => db.deleteDoc(collection, doc._id)));
-      deleted += chunk.length;
+      const outcomes = await Promise.allSettled(
+        chunk.map((doc) => db.deleteDoc(collection, doc._id))
+      );
+      let chunkDeleted = 0;
+      let firstError = null;
+      for (const outcome of outcomes) {
+        if (outcome.status === "fulfilled") {
+          if (outcome.value !== false) {
+            chunkDeleted += 1;
+          }
+        } else if (!firstError) {
+          firstError = outcome.reason;
+        }
+      }
+      reportDeleted(chunkDeleted);
+      if (firstError) {
+        if (firstError && typeof firstError === "object") {
+          firstError.deletedCount = deleted;
+        }
+        throw firstError;
+      }
     }
     if (docs.length < batchSize) break;
   }
@@ -159,22 +199,26 @@ async function processSingleDeletionJob(db, job, options) {
 
   try {
     // 1. 分页清理 sessions
-    const removedSessions = await deleteCollectionByFilterInBatches(
+    await deleteCollectionByFilterInBatches(
       db,
       COLLECTIONS.SESSIONS,
       { userId, dataEpoch },
-      batchSize
+      batchSize,
+      (count) => {
+        progress.sessionsDeleted += count;
+      }
     );
-    progress.sessionsDeleted += removedSessions;
 
     // 2. 分页清理 daily_stats
-    const removedDailyStats = await deleteCollectionByFilterInBatches(
+    await deleteCollectionByFilterInBatches(
       db,
       COLLECTIONS.DAILY_STATS,
       { userId, dataEpoch },
-      batchSize
+      batchSize,
+      (count) => {
+        progress.dailyStatsDeleted += count;
+      }
     );
-    progress.dailyStatsDeleted += removedDailyStats;
 
     // 3. 清理 preferences
     if (!progress.preferencesDeleted) {
@@ -444,7 +488,13 @@ async function replayDeletionManifest({ db, manifest, batchSize, nowFn }, trigge
       limitBatch
     );
     const prefDeleted = await db.deleteDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
-    const removedPrefs = prefDeleted ? 1 : 0;
+    const fallbackPrefsRemoved = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.PREFERENCES,
+      { userId, dataEpoch },
+      limitBatch
+    );
+    const removedPrefs = (prefDeleted ? 1 : 0) + fallbackPrefsRemoved;
 
     const removedIdentities = await deleteCollectionByFilterInBatches(
       db,
@@ -454,7 +504,13 @@ async function replayDeletionManifest({ db, manifest, batchSize, nowFn }, trigge
     );
 
     const accountDeleted = await db.deleteDoc(COLLECTIONS.ACCOUNTS, `acc:${userId}`);
-    const removedAccounts = accountDeleted ? 1 : 0;
+    const fallbackAccountsRemoved = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.ACCOUNTS,
+      { userId },
+      limitBatch
+    );
+    const removedAccounts = (accountDeleted ? 1 : 0) + fallbackAccountsRemoved;
 
     const nowMs = now();
     const existingProgress = job.progress || {};
@@ -578,8 +634,22 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
       const concurrency = Math.max(1, Math.min(limitBatch, DEFAULT_DELETE_CONCURRENCY));
       for (let i = 0; i < expiredCompleted.length; i += concurrency) {
         const chunk = expiredCompleted.slice(i, i + concurrency);
-        await Promise.all(chunk.map((expJob) => db.deleteDoc(COLLECTIONS.DELETION_JOBS, expJob._id)));
-        expiredReceiptsPurged += chunk.length;
+        const outcomes = await Promise.allSettled(
+          chunk.map((expJob) => db.deleteDoc(COLLECTIONS.DELETION_JOBS, expJob._id))
+        );
+        let firstError = null;
+        for (const outcome of outcomes) {
+          if (outcome.status === "fulfilled") {
+            if (outcome.value !== false) {
+              expiredReceiptsPurged += 1;
+            }
+          } else if (!firstError) {
+            firstError = outcome.reason;
+          }
+        }
+        if (firstError) {
+          throw firstError;
+        }
       }
     }
 

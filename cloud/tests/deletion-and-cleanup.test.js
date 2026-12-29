@@ -420,6 +420,7 @@ test("CloudBaseCleanupDb.deleteByFilter 与 deleteDoc 返回精确删除数量�
   const collectionsSchema = require("../schema/collections.json");
 
   const calls = [];
+  let mockRemovedCount = 12;
   const mockDb = {
     command: {
       in: (v) => ({ $in: v }),
@@ -436,7 +437,7 @@ test("CloudBaseCleanupDb.deleteByFilter 与 deleteDoc 返回精确删除数量�
           },
           remove: async () => {
             calls.push(rec);
-            return { stats: { removed: 12 } };
+            return { stats: { removed: mockRemovedCount } };
           }
         };
         return chain;
@@ -453,18 +454,31 @@ test("CloudBaseCleanupDb.deleteByFilter 与 deleteDoc 返回精确删除数量�
   };
 
   const adapter = new CloudBaseCleanupDb(mockDb);
-  const removed = await adapter.deleteByFilter(
+  const removedFirst = await adapter.deleteByFilter(
     "deletion_jobs",
     { state: "completed", expiresAt: { $lte: 12345 } },
     50
   );
-  assert.equal(removed, 12);
-  assert.equal(calls.length, 1);
+  assert.equal(removedFirst, 12);
+
+  mockRemovedCount = 7;
+  const removedSecond = await adapter.deleteByFilter(
+    "sessions",
+    { userId: "u1", dataEpoch: "ep1" },
+    25
+  );
+  assert.equal(removedSecond, 7);
+
+  assert.equal(calls.length, 2);
   assert.equal(calls[0].collection, "deletion_jobs");
   assert.deepEqual(calls[0].where, { state: "completed", expiresAt: { $lte: 12345 } });
   assert.equal(calls[0].limit, 50);
+  assert.equal(calls[1].collection, "sessions");
+  assert.deepEqual(calls[1].where, { userId: "u1", dataEpoch: "ep1" });
+  assert.equal(calls[1].limit, 25);
 
   assert.equal(await adapter.deleteByFilter("sessions", { userId: "u1" }, 0), 0);
+  assert.equal(calls.length, 2);
   assert.equal(await adapter.deleteDoc("accounts", "existing"), true);
   assert.equal(await adapter.deleteDoc("accounts", "missing_zero"), false);
   assert.equal(await adapter.deleteDoc("accounts", "missing_err"), false);
@@ -480,4 +494,101 @@ test("CloudBaseCleanupDb.deleteByFilter 与 deleteDoc 返回精确删除数量�
     { field: "state", order: "asc" },
     { field: "requestedAt", order: "asc" }
   ]);
+});
+
+test("tilemoCleanup 在 MemoryDb.deleteByFilter 与回退并发批次部分失败时不漏计已删除数量", async () => {
+  const { MemoryDb } = require("../functions/tilemoApi/src/repository/memory-db");
+  const { createCleanupRunner } = require("../functions/tilemoCleanup/src/cleanup");
+
+  const nowMs = Date.UTC(2026, 11, 29, 4, 0, 0);
+
+  // 场景 1：MemoryDb.deleteByFilter 批次中第 3 条 deleteDoc 抛错（前 2 条已删）
+  const memDb = new MemoryDb();
+  const u1 = "u_partial_mem";
+  const ep1 = "ep_partial_mem";
+  await memDb.setDoc("accounts", `acc:${u1}`, { userId: u1, dataEpoch: ep1, status: "deleting" });
+  await memDb.setDoc("preferences", `pref:${u1}:${ep1}`, { userId: u1, dataEpoch: ep1 });
+  for (let i = 0; i < 5; i += 1) {
+    await memDb.setDoc("sessions", `ses:${u1}:${ep1}:s${i}`, { userId: u1, dataEpoch: ep1 });
+  }
+  await memDb.setDoc("deletion_jobs", `del:${u1}:${ep1}`, {
+    jobId: "job_partial_mem",
+    userId: u1,
+    dataEpoch: ep1,
+    state: "pending",
+    progress: {},
+    requestedAt: nowMs,
+    updatedAt: nowMs,
+    expiresAt: nowMs + 604800000
+  });
+
+  const origMemDeleteDoc = memDb.deleteDoc.bind(memDb);
+  let memCalls = 0;
+  let memFailedOnce = false;
+  memDb.deleteDoc = async (col, id) => {
+    if (col === "sessions") {
+      memCalls += 1;
+      if (!memFailedOnce && memCalls === 3) {
+        memFailedOnce = true;
+        throw new Error("模拟批次中途故障");
+      }
+    }
+    return origMemDeleteDoc(col, id);
+  };
+
+  const runMemCleanup = createCleanupRunner({ db: memDb, batchSize: 4, nowFn: () => nowMs });
+  const memRun1 = await runMemCleanup({}, { triggerSource: "timer" });
+  assert.equal(memRun1.processed[0].state, "retry_needed");
+  assert.equal(memRun1.processed[0].progress.sessionsDeleted, 2);
+
+  memDb.deleteDoc = origMemDeleteDoc;
+  const memRun2 = await runMemCleanup({}, { triggerSource: "timer" });
+  assert.equal(memRun2.processed[0].state, "completed");
+  assert.equal(memRun2.processed[0].progress.sessionsDeleted, 5);
+  assert.equal(memDb.count("sessions"), 0);
+
+  // 场景 2：无 deleteByFilter 的回退适配器在同一并发块中部分成功、部分拒绝
+  const backingDb = new MemoryDb();
+  const u2 = "u_partial_fb";
+  const ep2 = "ep_partial_fb";
+  await backingDb.setDoc("accounts", `acc:${u2}`, { userId: u2, dataEpoch: ep2, status: "deleting" });
+  await backingDb.setDoc("preferences", `pref:${u2}:${ep2}`, { userId: u2, dataEpoch: ep2 });
+  for (let i = 0; i < 6; i += 1) {
+    await backingDb.setDoc("sessions", `ses:${u2}:${ep2}:s${i}`, { userId: u2, dataEpoch: ep2 });
+  }
+  await backingDb.setDoc("deletion_jobs", `del:${u2}:${ep2}`, {
+    jobId: "job_partial_fb",
+    userId: u2,
+    dataEpoch: ep2,
+    state: "pending",
+    progress: {},
+    requestedAt: nowMs,
+    updatedAt: nowMs,
+    expiresAt: nowMs + 604800000
+  });
+
+  let shouldFailTarget = true;
+  const failTargetId = `ses:${u2}:${ep2}:s2`;
+  const fallbackDb = {
+    getDoc: (c, id) => backingDb.getDoc(c, id),
+    setDoc: (c, id, data) => backingDb.setDoc(c, id, data),
+    query: (c, opts) => backingDb.query(c, opts),
+    deleteDoc: async (c, id) => {
+      if (shouldFailTarget && c === "sessions" && id === failTargetId) {
+        shouldFailTarget = false;
+        throw new Error("模拟并发块单条删除失败");
+      }
+      return backingDb.deleteDoc(c, id);
+    }
+  };
+
+  const runFbCleanup = createCleanupRunner({ db: fallbackDb, batchSize: 4, nowFn: () => nowMs });
+  const fbRun1 = await runFbCleanup({}, { triggerSource: "timer" });
+  assert.equal(fbRun1.processed[0].state, "retry_needed");
+  assert.equal(fbRun1.processed[0].progress.sessionsDeleted, 3);
+
+  const fbRun2 = await runFbCleanup({}, { triggerSource: "timer" });
+  assert.equal(fbRun2.processed[0].state, "completed");
+  assert.equal(fbRun2.processed[0].progress.sessionsDeleted, 6);
+  assert.equal(backingDb.count("sessions"), 0);
 });

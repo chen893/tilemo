@@ -107,9 +107,16 @@ class MemoryDb {
       }
     }
     let removed = 0;
-    for (const id of matchedIds) {
-      const existed = await this.deleteDoc(collection, id);
-      if (existed) removed += 1;
+    try {
+      for (const id of matchedIds) {
+        const existed = await this.deleteDoc(collection, id);
+        if (existed) removed += 1;
+      }
+    } catch (err) {
+      if (err && typeof err === "object") {
+        err.deletedCount = removed;
+      }
+      throw err;
     }
     return removed;
   }
