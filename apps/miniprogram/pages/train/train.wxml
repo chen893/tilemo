@@ -10,6 +10,15 @@
       <text class="train-banner-link" bindtap="onRetryOutbox">{{outboxSyncing ? '重试中…' : '手动重试'}}</text>
     </view>
 
+    <view class="train-banner" wx:elif="{{lastSaveText}}">
+      <text class="train-banner-text">{{lastSaveText}}</text>
+      <text
+        class="train-banner-link"
+        wx:if="{{lastSaveState === 'queued_offline' || lastSaveState === 'save_failed'}}"
+        bindtap="onRetryOutbox"
+      >{{outboxSyncing ? '重试中…' : '手动重试'}}</text>
+    </view>
+
     <view
       class="plan {{item.id === defaultPlanId ? 'is-default' : ''}}"
       wx:for="{{plans}}"

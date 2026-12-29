@@ -96,6 +96,9 @@ Component({
         onAfterClose: function (completion) {
           var milestone = self.pendingMilestone;
           var share = self.wantShare;
+          var finalSaveState = self.data.saveState;
+          var finalSaveStatusText = self.data.saveStatusText;
+          var cloudConfirmed = finalSaveState === "saved_cloud";
           self.pendingMilestone = null;
           self.wantShare = "";
           self.stopPandaLoop();
@@ -110,8 +113,11 @@ Component({
           self.setTabBarHidden(false);
           self.triggerEvent("close", {
             finished: !!completion,
-            milestone: milestone,
-            share: share
+            milestone: cloudConfirmed ? milestone : null,
+            share: cloudConfirmed ? share : "",
+            saveState: finalSaveState,
+            saveStatusText: finalSaveStatusText,
+            cloudConfirmed: cloudConfirmed
           });
         }
       });
@@ -431,11 +437,12 @@ Component({
       var phaseSec = s.phase === "contract" ? plan.contract || 1 : plan.relax || 1;
       var settings = this.settings || appStore.getStore().getSettings();
 
-      // 仅在收到云端确认回执（saved_cloud）后才显示今日进度摘要，避免保存中/未同意/暂存失败时展示虚假或过期统计。
-      var doneSummary =
-        s.stage === "done" && this.data.saveState === "saved_cloud"
-          ? this.data.doneSummary || ""
-          : "";
+      // 仅在云端记录已开启且收到云端确认回执（saved_cloud）后才显示今日进度摘要，避免保存中/未同意/暂存失败时展示虚假或过期统计。
+      var doneSummary = "";
+      if (s.stage === "done" && appStore.isCloudRecordingEnabled() && this.data.saveState === "saved_cloud") {
+        var prog = appStore.getTodayProgress(appStore.getStore());
+        doneSummary = "今日 " + prog.done + " / " + prog.goal + " 组";
+      }
 
       this.setData({
         stage: s.stage,
@@ -508,6 +515,24 @@ Component({
     },
 
     onShare: function () {
+      if (!appStore.isCloudRecordingEnabled()) {
+        if (typeof wx !== "undefined" && wx.showToast) {
+          wx.showToast({ title: "未开启云端记录，暂无法生成分享卡", icon: "none" });
+        }
+        return;
+      }
+      if (this.data.saveState === "saving") {
+        if (typeof wx !== "undefined" && wx.showToast) {
+          wx.showToast({ title: "正在保存到云端，请稍候再分享", icon: "none" });
+        }
+        return;
+      }
+      if (this.data.saveState !== "saved_cloud") {
+        if (typeof wx !== "undefined" && wx.showToast) {
+          wx.showToast({ title: "等待云端保存完成后可分享", icon: "none" });
+        }
+        return;
+      }
       this.wantShare = "daily";
       if (this.metro) this.metro.close(true);
     },
