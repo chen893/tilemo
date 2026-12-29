@@ -261,8 +261,24 @@ async function processSingleDeletionJob(db, job, options) {
   }
 }
 
+const MIN_GOAL_GROUPS = 1;
+const MAX_GOAL_GROUPS = 8;
 const DEFAULT_GOAL_GROUPS = 3;
+const DEFAULT_REBUILD_TX_CHUNK_SIZE = 20;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidGoalGroups(value) {
+  return Number.isInteger(value) && value >= MIN_GOAL_GROUPS && value <= MAX_GOAL_GROUPS;
+}
+
+function isValidStatRevision(revision, expectedRevision) {
+  return (
+    typeof revision === "number" &&
+    Number.isInteger(revision) &&
+    revision >= 0 &&
+    revision <= expectedRevision
+  );
+}
 
 function createOpsError(code, message) {
   const err = new Error(message);
@@ -273,17 +289,23 @@ function createOpsError(code, message) {
 async function queryAllByFilter(db, collection, where, batchSize) {
   const pageSize = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : 50;
   const all = [];
-  let skip = 0;
+  let lastId = null;
   while (true) {
+    const pageWhere =
+      lastId !== null ? Object.assign({}, where, { _id: { $gt: lastId } }) : where;
     const docs = await db.query(collection, {
-      where,
-      skip,
+      where: pageWhere,
+      orderBy: [["_id", "asc"]],
       limit: pageSize
     });
     if (!docs || docs.length === 0) break;
     all.push(...docs);
     if (docs.length < pageSize) break;
-    skip += pageSize;
+    const nextLastId = docs[docs.length - 1]._id;
+    if (nextLastId === undefined || nextLastId === null || nextLastId === lastId) {
+      break;
+    }
+    lastId = nextLastId;
   }
   return all;
 }
@@ -291,9 +313,9 @@ async function queryAllByFilter(db, collection, where, batchSize) {
 /**
  * 仅服务端受限运维能力：按 sessions 明细重建指定 (userId, dataEpoch) 的 daily_stats。
  * - 严格保留原有 daily_stats.goalGroups 快照，绝不用当前偏好覆盖历史日目标；
- * - 在事务内再次校验 accounts.revision 未发生变化，防止覆盖并发新写入。
+ * - 事务外并行读取并计算差异，仅对脏日与孤立日分块提交，且每个事务内均校验 accounts.revision 防并发覆盖。
  */
-async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, triggerContext) {
+async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize, txChunkSize }, triggerContext) {
   assertInternalCaller(triggerContext, "internal_admin");
 
   if (!db || typeof db.runTransaction !== "function" || typeof db.getDoc !== "function") {
@@ -321,18 +343,13 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, t
   const expectedRevision = account.revision;
   const pref = await db.getDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
   const fallbackGoalGroups =
-    pref && Number.isInteger(pref.dailyGoalGroups) && pref.dailyGoalGroups >= 1 && pref.dailyGoalGroups <= 8
-      ? pref.dailyGoalGroups
-      : DEFAULT_GOAL_GROUPS;
+    pref && isValidGoalGroups(pref.dailyGoalGroups) ? pref.dailyGoalGroups : DEFAULT_GOAL_GROUPS;
 
   const filter = dayKey ? { userId, dataEpoch, dayKey } : { userId, dataEpoch };
-  const sessions = await queryAllByFilter(db, COLLECTIONS.SESSIONS, filter, batchSize);
-  const existingStats = await queryAllByFilter(db, COLLECTIONS.DAILY_STATS, filter, batchSize);
-
-  const existingByDay = new Map();
-  for (const stat of existingStats) {
-    existingByDay.set(stat.dayKey, stat);
-  }
+  const [sessions, existingStats] = await Promise.all([
+    queryAllByFilter(db, COLLECTIONS.SESSIONS, filter, batchSize),
+    queryAllByFilter(db, COLLECTIONS.DAILY_STATS, filter, batchSize)
+  ]);
 
   // 按 sessions 明细聚合每日完成数与部分训练数
   const aggregated = new Map();
@@ -350,15 +367,97 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, t
     }
   }
 
-  const orphanDayKeys = [];
+  // 仅当文档 _id 等于规范每日摘要 ID 时才视为当日规范记录；其余非规范或无会话文档纳入孤立清理
+  const canonicalByDay = new Map();
+  const nonCanonicalByDay = new Map();
+  const orphanDocIdSet = new Set();
   for (const stat of existingStats) {
-    if (!aggregated.has(stat.dayKey)) {
-      orphanDayKeys.push(stat.dayKey);
+    if (!stat) continue;
+    const canonicalDocId = stat.dayKey ? `day:${userId}:${dataEpoch}:${stat.dayKey}` : null;
+    const isCanonical = Boolean(canonicalDocId && stat._id === canonicalDocId);
+    if (isCanonical) {
+      if (aggregated.has(stat.dayKey)) {
+        canonicalByDay.set(stat.dayKey, stat);
+      } else {
+        orphanDocIdSet.add(stat._id);
+      }
+    } else {
+      if (
+        stat.dayKey &&
+        aggregated.has(stat.dayKey) &&
+        !nonCanonicalByDay.has(stat.dayKey) &&
+        isValidGoalGroups(stat.goalGroups)
+      ) {
+        nonCanonicalByDay.set(stat.dayKey, stat);
+      }
+      if (stat._id !== undefined && stat._id !== null) {
+        orphanDocIdSet.add(stat._id);
+      }
     }
   }
+  const orphanDocIds = Array.from(orphanDocIdSet).sort();
 
+  const sortedDayKeys = Array.from(aggregated.keys()).sort();
   const rebuiltDays = [];
-  await db.runTransaction(async (tx) => {
+  const mutations = [];
+
+  for (const dk of sortedDayKeys) {
+    const counts = aggregated.get(dk);
+    const dayDocId = `day:${userId}:${dataEpoch}:${dk}`;
+    const canonicalDay = canonicalByDay.get(dk);
+    const goalSource =
+      canonicalDay && isValidGoalGroups(canonicalDay.goalGroups)
+        ? canonicalDay
+        : !canonicalDay
+          ? nonCanonicalByDay.get(dk)
+          : null;
+    const preservedGoalGroups =
+      goalSource && isValidGoalGroups(goalSource.goalGroups)
+        ? goalSource.goalGroups
+        : fallbackGoalGroups;
+
+    const isDirty =
+      !canonicalDay ||
+      canonicalDay.goalGroups !== preservedGoalGroups ||
+      canonicalDay.completedCount !== counts.completedCount ||
+      canonicalDay.partialCount !== counts.partialCount ||
+      !isValidStatRevision(canonicalDay.revision, expectedRevision);
+
+    const effectiveRevision = isDirty ? expectedRevision : canonicalDay.revision;
+
+    if (isDirty) {
+      mutations.push({
+        type: "set",
+        docId: dayDocId,
+        doc: {
+          userId,
+          dataEpoch,
+          dayKey: dk,
+          goalGroups: preservedGoalGroups,
+          completedCount: counts.completedCount,
+          partialCount: counts.partialCount,
+          revision: expectedRevision
+        }
+      });
+    }
+
+    rebuiltDays.push({
+      dayKey: dk,
+      goalGroups: preservedGoalGroups,
+      completedCount: counts.completedCount,
+      partialCount: counts.partialCount,
+      revision: effectiveRevision
+    });
+  }
+
+  for (const orphanDocId of orphanDocIds) {
+    mutations.push({
+      type: "delete",
+      docId: orphanDocId
+    });
+  }
+
+  const verifyTxAccount = async (tx) => {
     const txAccount = await tx.getDoc(COLLECTIONS.ACCOUNTS, accDocId);
     if (!txAccount || txAccount.dataEpoch !== dataEpoch || txAccount.status === "deleting") {
       throw createOpsError("ACCOUNT_STATE_CHANGED", "账户状态在重建期间发生变化，已中止写入");
@@ -369,41 +468,30 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, t
         "账户 revision 在重建期间发生变化，已中止写入以防止覆盖并发新写入"
       );
     }
+  };
 
-    const sortedDayKeys = Array.from(aggregated.keys()).sort();
-    for (const dk of sortedDayKeys) {
-      const counts = aggregated.get(dk);
-      const dayDocId = `day:${userId}:${dataEpoch}:${dk}`;
-      const txExistingDay = await tx.getDoc(COLLECTIONS.DAILY_STATS, dayDocId);
-      const snapshotSource = txExistingDay || existingByDay.get(dk);
-      const preservedGoalGroups =
-        snapshotSource && Number.isInteger(snapshotSource.goalGroups) && snapshotSource.goalGroups >= 1
-          ? snapshotSource.goalGroups
-          : fallbackGoalGroups;
+  const chunkSize =
+    Number.isInteger(txChunkSize) && txChunkSize > 0 ? txChunkSize : DEFAULT_REBUILD_TX_CHUNK_SIZE;
 
-      const rebuiltDoc = {
-        userId,
-        dataEpoch,
-        dayKey: dk,
-        goalGroups: preservedGoalGroups,
-        completedCount: counts.completedCount,
-        partialCount: counts.partialCount,
-        revision: expectedRevision
-      };
-      await tx.setDoc(COLLECTIONS.DAILY_STATS, dayDocId, rebuiltDoc);
-      rebuiltDays.push({
-        dayKey: dk,
-        goalGroups: preservedGoalGroups,
-        completedCount: counts.completedCount,
-        partialCount: counts.partialCount,
-        revision: expectedRevision
+  if (mutations.length === 0) {
+    await db.runTransaction(async (tx) => {
+      await verifyTxAccount(tx);
+    });
+  } else {
+    for (let i = 0; i < mutations.length; i += chunkSize) {
+      const chunk = mutations.slice(i, i + chunkSize);
+      await db.runTransaction(async (tx) => {
+        await verifyTxAccount(tx);
+        await Promise.all(
+          chunk.map((item) =>
+            item.type === "set"
+              ? tx.setDoc(COLLECTIONS.DAILY_STATS, item.docId, item.doc)
+              : tx.deleteDoc(COLLECTIONS.DAILY_STATS, item.docId)
+          )
+        );
       });
     }
-
-    for (const orphanDk of orphanDayKeys) {
-      await tx.deleteDoc(COLLECTIONS.DAILY_STATS, `day:${userId}:${dataEpoch}:${orphanDk}`);
-    }
-  });
+  }
 
   return {
     ok: true,
@@ -412,7 +500,7 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, t
     dataEpoch,
     checkedRevision: expectedRevision,
     rebuiltCount: rebuiltDays.length,
-    removedOrphanCount: orphanDayKeys.length,
+    removedOrphanCount: orphanDocIds.length,
     days: rebuiltDays
   };
 }

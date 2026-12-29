@@ -29,8 +29,11 @@ class CloudBaseCleanupDb {
     for (const [key, cond] of Object.entries(filter)) {
       if (cond !== null && typeof cond === "object" && !Array.isArray(cond)) {
         const parts = [];
-        if ("$in" in cond) parts.push(this._.in(cond.$in));
+        if ("$gte" in cond) parts.push(this._.gte(cond.$gte));
+        if ("$gt" in cond) parts.push(this._.gt(cond.$gt));
         if ("$lte" in cond) parts.push(this._.lte(cond.$lte));
+        if ("$lt" in cond) parts.push(this._.lt(cond.$lt));
+        if ("$in" in cond) parts.push(this._.in(cond.$in));
         out[key] = parts.length === 1 ? parts[0] : this._.and(parts);
       } else {
         out[key] = cond;

@@ -131,6 +131,25 @@
             { "field": "revision", "order": "asc" },
             { "field": "sessionId", "order": "asc" }
           ]
+        },
+        {
+          "name": "idx_sessions_user_epoch_id",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "_id", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_sessions_user_epoch_dayKey_id",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "dayKey", "order": "asc" },
+            { "field": "_id", "order": "asc" }
+          ]
         }
       ]
     },
@@ -155,6 +174,25 @@
             { "field": "userId", "order": "asc" },
             { "field": "dataEpoch", "order": "asc" },
             { "field": "dayKey", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_daily_stats_user_epoch_id",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "_id", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_daily_stats_user_epoch_dayKey_id",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "dayKey", "order": "asc" },
+            { "field": "_id", "order": "asc" }
           ]
         }
       ]
@@ -200,6 +238,14 @@
           "keys": [
             { "field": "state", "order": "asc" },
             { "field": "requestedAt", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_deletion_jobs_state_id",
+          "unique": false,
+          "keys": [
+            { "field": "state", "order": "asc" },
+            { "field": "_id", "order": "asc" }
           ]
         }
       ]
