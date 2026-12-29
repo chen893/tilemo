@@ -92,11 +92,16 @@ function apply(setting) {
 // 仅在 theme=system 时需要跟随系统切换。
 function watch(handler) {
   if (!wx.onThemeChange) return function () {};
-  wx.onThemeChange(function (res) {
+  var active = true;
+  var listener = function (res) {
+    if (!active) return;
     handler(res.theme === "dark" ? "dark" : "light");
-  });
+  };
+  wx.onThemeChange(listener);
   return function () {
-    if (wx.offThemeChange) wx.offThemeChange(function () {});
+    if (!active) return;
+    active = false;
+    if (wx.offThemeChange) wx.offThemeChange(listener);
   };
 }
 

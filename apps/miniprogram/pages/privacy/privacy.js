@@ -43,7 +43,10 @@ Page({
   },
 
   onUnload: function () {
-    if (this.unwatch) this.unwatch();
+    if (this.unwatch) {
+      this.unwatch();
+      this.unwatch = null;
+    }
   },
 
   syncTheme: function () {
