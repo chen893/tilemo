@@ -193,6 +193,14 @@
             { "field": "state", "order": "asc" },
             { "field": "expiresAt", "order": "asc" }
           ]
+        },
+        {
+          "name": "idx_deletion_jobs_state_requestedAt",
+          "unique": false,
+          "keys": [
+            { "field": "state", "order": "asc" },
+            { "field": "requestedAt", "order": "asc" }
+          ]
         }
       ]
     }

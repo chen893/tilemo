@@ -103,17 +103,31 @@ function assertInternalCaller(triggerContext, requiredRole) {
   return role;
 }
 
+const DEFAULT_DELETE_CONCURRENCY = 10;
+
 async function deleteCollectionByFilterInBatches(db, collection, where, batchSize) {
   let deleted = 0;
+  if (typeof db.deleteByFilter === "function") {
+    while (true) {
+      const removed = await db.deleteByFilter(collection, where, batchSize);
+      if (!removed || removed <= 0) break;
+      deleted += removed;
+      if (removed < batchSize) break;
+    }
+    return deleted;
+  }
+
+  const concurrency = Math.max(1, Math.min(batchSize, DEFAULT_DELETE_CONCURRENCY));
   while (true) {
     const docs = await db.query(collection, {
       where,
       limit: batchSize
     });
     if (!docs || docs.length === 0) break;
-    for (const doc of docs) {
-      await db.deleteDoc(collection, doc._id);
-      deleted += 1;
+    for (let i = 0; i < docs.length; i += concurrency) {
+      const chunk = docs.slice(i, i + concurrency);
+      await Promise.all(chunk.map((doc) => db.deleteDoc(collection, doc._id)));
+      deleted += chunk.length;
     }
     if (docs.length < batchSize) break;
   }
@@ -429,13 +443,8 @@ async function replayDeletionManifest({ db, manifest, batchSize, nowFn }, trigge
       { userId, dataEpoch },
       limitBatch
     );
-    const removedPrefs = await deleteCollectionByFilterInBatches(
-      db,
-      COLLECTIONS.PREFERENCES,
-      { userId, dataEpoch },
-      limitBatch
-    );
-    await db.deleteDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
+    const prefDeleted = await db.deleteDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
+    const removedPrefs = prefDeleted ? 1 : 0;
 
     const removedIdentities = await deleteCollectionByFilterInBatches(
       db,
@@ -444,13 +453,8 @@ async function replayDeletionManifest({ db, manifest, batchSize, nowFn }, trigge
       limitBatch
     );
 
-    const removedAccounts = await deleteCollectionByFilterInBatches(
-      db,
-      COLLECTIONS.ACCOUNTS,
-      { userId },
-      limitBatch
-    );
-    await db.deleteDoc(COLLECTIONS.ACCOUNTS, `acc:${userId}`);
+    const accountDeleted = await db.deleteDoc(COLLECTIONS.ACCOUNTS, `acc:${userId}`);
+    const removedAccounts = accountDeleted ? 1 : 0;
 
     const nowMs = now();
     const existingProgress = job.progress || {};
@@ -555,17 +559,28 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
 
     // 清理已过期的已完成删除回执
     const nowMs = now();
-    const expiredCompleted = await db.query(COLLECTIONS.DELETION_JOBS, {
-      where: {
-        state: DELETION_STATE.COMPLETED,
-        expiresAt: { $lte: nowMs }
-      },
-      limit: limitBatch
-    });
+    const expiredWhere = {
+      state: DELETION_STATE.COMPLETED,
+      expiresAt: { $lte: nowMs }
+    };
     let expiredReceiptsPurged = 0;
-    for (const expJob of expiredCompleted) {
-      await db.deleteDoc(COLLECTIONS.DELETION_JOBS, expJob._id);
-      expiredReceiptsPurged += 1;
+    if (typeof db.deleteByFilter === "function") {
+      expiredReceiptsPurged = await db.deleteByFilter(
+        COLLECTIONS.DELETION_JOBS,
+        expiredWhere,
+        limitBatch
+      );
+    } else {
+      const expiredCompleted = await db.query(COLLECTIONS.DELETION_JOBS, {
+        where: expiredWhere,
+        limit: limitBatch
+      });
+      const concurrency = Math.max(1, Math.min(limitBatch, DEFAULT_DELETE_CONCURRENCY));
+      for (let i = 0; i < expiredCompleted.length; i += concurrency) {
+        const chunk = expiredCompleted.slice(i, i + concurrency);
+        await Promise.all(chunk.map((expJob) => db.deleteDoc(COLLECTIONS.DELETION_JOBS, expJob._id)));
+        expiredReceiptsPurged += chunk.length;
+      }
     }
 
     return {

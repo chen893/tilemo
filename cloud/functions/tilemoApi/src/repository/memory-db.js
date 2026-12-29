@@ -93,6 +93,27 @@ class MemoryDb {
     return existed;
   }
 
+  async deleteByFilter(collection, where, limit) {
+    const col = this._ensureCollection(collection);
+    const maxDelete = limit !== undefined ? limit : Infinity;
+    if (maxDelete <= 0) {
+      return 0;
+    }
+    const matchedIds = [];
+    for (const [id, doc] of col.entries()) {
+      if (matchesFilter(doc, where)) {
+        matchedIds.push(id);
+        if (matchedIds.length >= maxDelete) break;
+      }
+    }
+    let removed = 0;
+    for (const id of matchedIds) {
+      const existed = await this.deleteDoc(collection, id);
+      if (existed) removed += 1;
+    }
+    return removed;
+  }
+
   async query(collection, options) {
     const opts = options || {};
     const col = this._ensureCollection(collection);
