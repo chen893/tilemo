@@ -59,9 +59,18 @@ struct Index {
   private metro?: Metro;
   private plan?: Plan;
   private lastPhase: string = '';
+  private lastStage: string = '';
+  private lastState: string = '';
+  private lastPrepN: number = -1;
+  private lastSetIdx: number = 0;
+  private doneCuePlayed: boolean = false;
   private sound?: media.SoundPool;
-  private high: number = -1;
-  private low: number = -1;
+  private soundIds: Record<string, number> = {};
+  private activeStreamId: number = -1;
+  private playSeq: number = 0;
+  private pendingCue: string = '';
+  private audioLoading: boolean = false;
+  private audioDisposed: boolean = false;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -82,9 +91,10 @@ struct Index {
       if (this.plan) {
         this.pandaEngine.sync(state, this.plan.contract, this.plan.relax);
       }
+      this.handleAudioCue(state);
       if (state.state === 'running' && state.phase !== this.lastPhase) {
         this.lastPhase = state.phase;
-        this.feedback(state.phase === 'contract');
+        this.vibrate(state.phase === 'contract');
       }
       if (state.state !== 'idle' && this.animationTimer < 0) {
         this.pandaLastTs = Date.now();
@@ -98,29 +108,141 @@ struct Index {
   }
 
   async loadAudio(context: common.UIAbilityContext): Promise<void> {
+    const cues: string[] = ['prep_tick', 'contract', 'relax', 'set_complete', 'session_complete', 'toggle_soft'];
+    this.audioLoading = true;
     try {
-      this.sound = await media.createSoundPool(2, {
+      const pool = await media.createSoundPool(2, {
         usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0
       });
-      const hi = context.resourceManager.getRawFdSync('audio/beep_high.wav');
-      const lo = context.resourceManager.getRawFdSync('audio/beep_low.wav');
-      try {
-        this.high = await this.sound.load(hi.fd, hi.offset, hi.length);
-        this.low = await this.sound.load(lo.fd, lo.offset, lo.length);
-      } finally {
-        context.resourceManager.closeRawFdSync('audio/beep_high.wav');
-        context.resourceManager.closeRawFdSync('audio/beep_low.wav');
+      if (this.audioDisposed) {
+        pool.release().catch(() => {});
+        return;
+      }
+      this.sound = pool;
+      for (const cue of cues) {
+        if (this.audioDisposed) return;
+        const rawPath = `audio/${cue}.mp3`;
+        try {
+          const fd = context.resourceManager.getRawFdSync(rawPath);
+          try {
+            const loadedId = await pool.load(fd.fd, fd.offset, fd.length);
+            if (this.audioDisposed) return;
+            this.soundIds[cue] = loadedId;
+            if (this.pendingCue === cue) {
+              this.pendingCue = '';
+              this.playCue(cue);
+            }
+          } finally {
+            context.resourceManager.closeRawFdSync(rawPath);
+          }
+        } catch {
+          this.soundIds[cue] = -1;
+        }
+      }
+      if (!this.audioDisposed && this.pendingCue) {
+        const queued = this.pendingCue;
+        this.pendingCue = '';
+        this.playCue(queued);
       }
     } catch {
-      this.high = -1;
-      this.low = -1;
+      this.soundIds = {};
+    } finally {
+      this.audioLoading = false;
     }
   }
 
-  feedback(contract: boolean): void {
-    if (this.currentStore()!.settings.sound && this.sound && this.high >= 0 && this.low >= 0) {
-      this.sound.play(contract ? this.high : this.low).catch(() => {});
+  stopAudio(): void {
+    this.playSeq += 1;
+    this.pendingCue = '';
+    if (this.sound && this.activeStreamId >= 0) {
+      const sid = this.activeStreamId;
+      this.activeStreamId = -1;
+      this.sound.stop(sid).catch(() => {});
     }
+  }
+
+  playCue(cue: string): void {
+    if (this.audioDisposed || !this.currentStore()?.settings.sound) return;
+    if (!this.sound) {
+      if (this.audioLoading) this.pendingCue = cue;
+      return;
+    }
+    const id = this.soundIds[cue];
+    if (id === undefined) {
+      if (this.audioLoading) this.pendingCue = cue;
+      return;
+    }
+    if (id < 0) return;
+    this.stopAudio();
+    const seq = this.playSeq;
+    const pool = this.sound;
+    pool.play(id).then((streamId: number) => {
+      if (this.audioDisposed || seq !== this.playSeq) {
+        pool.stop(streamId).catch(() => {});
+        return;
+      }
+      this.activeStreamId = streamId;
+    }).catch(() => {});
+  }
+
+  handleAudioCue(state: MetroSnapshot): void {
+    if (state.state === 'idle') {
+      if (this.lastState && this.lastState !== 'idle') this.stopAudio();
+      this.lastPhase = '';
+      this.lastStage = '';
+      this.lastState = 'idle';
+      this.lastPrepN = -1;
+      this.lastSetIdx = 0;
+      this.doneCuePlayed = false;
+      return;
+    }
+    if (state.stage === 'prep') {
+      this.lastStage = 'prep';
+      this.lastState = state.state;
+      this.lastSetIdx = 0;
+      this.doneCuePlayed = false;
+      if (state.state === 'prep' && state.prepN > 0 && state.prepN !== this.lastPrepN) {
+        this.lastPrepN = state.prepN;
+        this.playCue('prep_tick');
+      }
+      return;
+    }
+    if (state.stage === 'breath') {
+      if (state.state === 'paused') {
+        if (this.lastState === 'running') this.stopAudio();
+        this.lastStage = 'breath';
+        this.lastState = 'paused';
+        return;
+      }
+      if (state.state === 'running') {
+        const resumed = this.lastStage === 'breath' && this.lastState === 'paused';
+        this.lastStage = 'breath';
+        this.lastState = 'running';
+        this.lastPrepN = -1;
+        this.doneCuePlayed = false;
+        if (resumed) {
+          this.playCue('toggle_soft');
+        } else if (this.lastPhase && state.setIdx > this.lastSetIdx) {
+          this.lastSetIdx = state.setIdx;
+          this.playCue('set_complete');
+        } else if (state.phase !== this.lastPhase) {
+          this.lastSetIdx = state.setIdx;
+          this.playCue(state.phase);
+        }
+      }
+      return;
+    }
+    if (state.stage === 'done') {
+      const celebrate = !this.doneCuePlayed && this.lastStage === 'breath';
+      this.lastStage = 'done';
+      this.lastState = state.state;
+      this.lastPrepN = -1;
+      this.doneCuePlayed = true;
+      if (celebrate) this.playCue('session_complete');
+    }
+  }
+
+  vibrate(contract: boolean): void {
     if (this.currentStore()!.settings.haptics) {
       try {
         vibrator.startVibration({ type: 'time', duration: contract ? 25 : 15 },
@@ -151,6 +273,7 @@ struct Index {
   }
 
   onPageHide(): void {
+    this.stopAudio();
     this.metro?.pause();
     if (this.snapshot?.state === 'prep') this.metro?.endEarly();
     this.stopBreathingAnimation();
@@ -166,9 +289,13 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.audioDisposed = true;
+    this.stopAudio();
     this.stopBreathingAnimation();
     this.metro?.dispose();
-    this.sound?.release().catch(() => {});
+    const pool = this.sound;
+    this.sound = undefined;
+    pool?.release().catch(() => {});
   }
 
   onBackPress(): boolean {
@@ -186,6 +313,11 @@ struct Index {
   start(plan: Plan): void {
     this.plan = plan;
     this.lastPhase = '';
+    this.lastStage = '';
+    this.lastState = '';
+    this.lastPrepN = -1;
+    this.lastSetIdx = 0;
+    this.doneCuePlayed = false;
     this.milestone = -1;
     this.pandaEngine.reset();
     this.metro?.open(plan);
@@ -599,8 +731,11 @@ struct Index {
     this.section('体验')
     Column() {
       this.toggle('声音', '收 / 放 切换时播放轻提示音', 'sound', () => {
-        this.currentStore()!.settings.sound = !this.currentStore()!.settings.sound;
+        const nextSound = !this.currentStore()!.settings.sound;
+        this.currentStore()!.settings.sound = nextSound;
         this.saveSettings();
+        if (nextSound) this.playCue('toggle_soft');
+        else this.stopAudio();
       })
       Divider().color(this.rule()).strokeWidth(this.r(2))
       this.toggle('触感反馈', '阶段切换时轻震一下', 'haptics', () => {

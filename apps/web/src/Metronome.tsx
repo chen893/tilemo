@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AudioCueTracker,
   Metro,
   type MetroSnapshot,
   completedCountOfDay,
@@ -15,6 +16,7 @@ import {
 } from "@tilemo/core";
 import { detectStreakMilestone, type MilestoneCopy } from "@tilemo/share-card";
 import type { Plan } from "@tilemo/data";
+import { getWebAudioEngine, type WebAudioEngine } from "./audio/engine";
 import { useDataStore } from "./data";
 import { useOpenShare } from "./share/ShareContext";
 import { PandaStage } from "./PandaStage";
@@ -30,7 +32,8 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
   onCloseRef.current = onClose;
   const lastPhaseRef = useRef("");
   const lastRepsRef = useRef(0);
-  const audioRef = useRef<AudioContext | null>(null);
+  const audioRef = useRef<WebAudioEngine | null>(null);
+  const cueTrackerRef = useRef<AudioCueTracker>(new AudioCueTracker());
   const milestoneRef = useRef<MilestoneCopy | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const openShare = useOpenShare();
@@ -72,18 +75,35 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
   );
 
   useEffect(() => {
+    const engine = getWebAudioEngine();
+    audioRef.current = engine;
+    cueTrackerRef.current.reset();
+    if (settings?.sound) {
+      engine.unlock();
+      engine.preload();
+    }
     const unsub = metro.subscribe(setSnap);
     metro.open(plan);
     return () => {
       unsub();
       metro.dispose();
-      if (audioRef.current) {
-        audioRef.current.close().catch(() => {});
+      engine.stopAll();
+      if (audioRef.current === engine) {
         audioRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan.id, metro]);
+
+  useEffect(() => {
+    const engine = audioRef.current;
+    if (!engine) return;
+    if (settings?.sound) {
+      engine.preload();
+    } else {
+      engine.stopAll();
+    }
+  }, [settings?.sound]);
 
   // 键盘控制（Space 暂停/继续、Esc 退出或返回今日）与初始焦点管理
   useEffect(() => {
@@ -106,49 +126,40 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
   }, [metro, snap?.stage]);
 
   useEffect(() => {
-    if (!snap || snap.stage !== "breath") {
+    if (!snap) return;
+
+    const cueAction = cueTrackerRef.current.next(snap);
+    if (cueAction.type === "stop") {
+      audioRef.current?.stopAll();
+    } else if (cueAction.type === "play") {
+      if (settings?.sound) {
+        void audioRef.current?.play(cueAction.cue);
+      } else {
+        audioRef.current?.stopAll();
+      }
+    }
+
+    if (snap.stage !== "breath") {
       lastPhaseRef.current = "";
+      if (cueAction.type === "play" && cueAction.cue === "session_complete") {
+        vibrate(6);
+      }
       return;
     }
+
     if (snap.state === "running" && snap.phase !== lastPhaseRef.current) {
       lastPhaseRef.current = snap.phase;
-      feedback(snap.phase);
+      vibrate(snap.phase === "contract" ? 8 : 4);
     }
     const sec = snap.phase === "contract" ? plan.contract : plan.relax;
     document.documentElement.style.setProperty("--dur-breath", sec * 1000 + "ms");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [snap, plan]);
 
-  function feedback(phase: "contract" | "relax") {
+  function vibrate(ms: number) {
     if (settings?.haptics && navigator.vibrate) {
       try {
-        navigator.vibrate(phase === "contract" ? 8 : 4);
-      } catch {
-        /* ignore */
-      }
-    }
-    if (settings?.sound) {
-      try {
-        if (!audioRef.current) {
-          const AC =
-            (window as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext })
-              .AudioContext ||
-            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-          if (AC) audioRef.current = new AC();
-        }
-        const ac = audioRef.current;
-        if (ac) {
-          const osc = ac.createOscillator();
-          const gain = ac.createGain();
-          osc.type = "sine";
-          osc.frequency.value = phase === "contract" ? 880 : 660;
-          const now = ac.currentTime;
-          gain.gain.setValueAtTime(0, now);
-          gain.gain.linearRampToValueAtTime(0.06, now + 0.01);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
-          osc.connect(gain).connect(ac.destination);
-          osc.start(now);
-          osc.stop(now + 0.07);
-        }
+        navigator.vibrate(ms);
       } catch {
         /* ignore */
       }
@@ -252,7 +263,10 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
             <button
               className={"mbtn " + (isPaused ? "mbtn-primary" : "mbtn-soft")}
               id="metro-pause"
-              onClick={() => metro.togglePause()}
+              onClick={() => {
+                if (settings?.sound) audioRef.current?.unlock();
+                metro.togglePause();
+              }}
             >
               {isPaused ? "继续训练" : "暂停"}
             </button>

@@ -4,6 +4,7 @@
 // 3. onShow 仅对已开启云端同步的会话触发身份重新核验与待提交队列补交。
 
 var appStore = require("./utils/app-store");
+var audio = require("./lib/audio");
 var backup = require("./lib/backup");
 
 App({
@@ -18,10 +19,12 @@ App({
   },
 
   onShow: function () {
+    audio.handleAppShow();
     appStore.handleAppShow();
   },
 
   onHide: function () {
+    audio.handleAppHide();
     appStore.setHistoryMasked(true);
   },
 

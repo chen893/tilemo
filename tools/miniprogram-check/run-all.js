@@ -105,6 +105,7 @@ function main() {
     { name: "smoke", file: "smoke.js" },
     { name: "probe", file: "probe.js" },
     { name: "player-canvas", file: "player-canvas.js" },
+    { name: "audio-engine", file: "audio-engine.js" },
     { name: "p2-cloud", file: "p2-cloud.js" },
     { name: "p3-pages", file: "p3-pages.js" },
     { name: "cloud-store-privacy", file: "cloud-store-privacy.js" },

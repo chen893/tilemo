@@ -7,9 +7,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import * as Haptics from "expo-haptics";
-import { Audio } from "expo-av";
 import { type Plan } from "@tilemo/data";
 import {
+  AudioCueTracker,
   Metro,
   type MetroSnapshot,
   completedCountOfDay,
@@ -18,6 +18,7 @@ import {
   recordSession,
 } from "@tilemo/core";
 import { detectStreakMilestone, type MilestoneCopy } from "@tilemo/share-card";
+import { MobileAudioEngine } from "./audio/engine";
 import { useDataStore } from "./data";
 import { useOpenShare } from "./share/ShareContext";
 import { useTheme } from "./theme";
@@ -43,9 +44,12 @@ export function Metronome({
 
   const [snap, setSnap] = useState<MetroSnapshot | null>(null);
   const lastPhase = useRef<string>("");
-  const soundHi = useRef<Audio.Sound | null>(null);
-  const soundLo = useRef<Audio.Sound | null>(null);
-  const pendingBeep = useRef<"contract" | "relax" | null>(null);
+  const audioRef = useRef<MobileAudioEngine | null>(null);
+  const cueTrackerRef = useRef<AudioCueTracker>(new AudioCueTracker());
+  const soundOnRef = useRef(soundOn);
+  soundOnRef.current = soundOn;
+  const hapticsOnRef = useRef(hapticsOn);
+  hapticsOnRef.current = hapticsOn;
   const closedRef = useRef(false);
 
   const onCloseRef = useRef(onClose);
@@ -85,77 +89,75 @@ export function Metronome({
   }, [store, refresh, handleClose]);
 
   useEffect(() => {
+    const engine = new MobileAudioEngine();
+    audioRef.current = engine;
+    if (soundOn) {
+      void engine.preload();
+    }
+    return () => {
+      engine.dispose();
+      if (audioRef.current === engine) {
+        audioRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (soundOn) {
+      void audioRef.current?.preload();
+    } else {
+      audioRef.current?.stopAll();
+    }
+  }, [soundOn]);
+
+  useEffect(() => {
+    cueTrackerRef.current.reset();
     const unsub = metro.subscribe((s) => setSnap(s));
     metro.open(plan);
     return () => {
       unsub();
       metro.dispose();
+      audioRef.current?.stopAll();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan.id]);
 
   useEffect(() => {
-    let mounted = true;
-    Audio.setAudioModeAsync({ playsInSilentModeIOS: true }).catch(() => {});
-    (async () => {
-      try {
-        const [hi, lo] = await Promise.all([
-          Audio.Sound.createAsync(require("../assets/audio/beep_high.wav")),
-          Audio.Sound.createAsync(require("../assets/audio/beep_low.wav")),
-        ]);
-        if (!mounted) {
-          await Promise.all([hi.sound.unloadAsync(), lo.sound.unloadAsync()]);
-          return;
-        }
-        soundHi.current = hi.sound;
-        soundLo.current = lo.sound;
-        if (pendingBeep.current) {
-          const s = pendingBeep.current === "contract" ? hi.sound : lo.sound;
-          pendingBeep.current = null;
-          s.replayAsync().catch(() => {});
-        }
-      } catch {
-        /* audio unavailable */
+    if (!snap) return;
+
+    const cueAction = cueTrackerRef.current.next(snap);
+    if (cueAction.type === "stop") {
+      audioRef.current?.stopAll();
+    } else if (cueAction.type === "play") {
+      if (soundOnRef.current) {
+        void audioRef.current?.play(cueAction.cue);
+      } else {
+        audioRef.current?.stopAll();
       }
-    })();
-    return () => {
-      mounted = false;
-      soundHi.current?.unloadAsync().catch(() => {});
-      soundLo.current?.unloadAsync().catch(() => {});
-      soundHi.current = null;
-      soundLo.current = null;
-    };
-  }, []);
+    }
 
-  const snapStage = snap?.stage ?? null;
-  const snapState = snap?.state ?? null;
-  const snapPhase = snap?.phase ?? null;
-
-  useEffect(() => {
-    if (!snapStage) return;
-    if (snapStage !== "breath") {
+    if (snap.stage !== "breath") {
       lastPhase.current = "";
+      if (cueAction.type === "play" && cueAction.cue === "session_complete" && hapticsOnRef.current) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
       return;
     }
-    if (snapState !== "running" || !snapPhase) return;
 
-    const isNewPhase = snapPhase !== lastPhase.current;
-    if (isNewPhase) {
-      lastPhase.current = snapPhase;
-      if (hapticsOn) {
+    if (snap.state !== "running") return;
+
+    if (snap.phase !== lastPhase.current) {
+      lastPhase.current = snap.phase;
+      if (hapticsOnRef.current) {
         Haptics.impactAsync(
-          snapPhase === "contract"
+          snap.phase === "contract"
             ? Haptics.ImpactFeedbackStyle.Medium
             : Haptics.ImpactFeedbackStyle.Light,
         ).catch(() => {});
       }
-      if (soundOn) {
-        const s = snapPhase === "contract" ? soundHi.current : soundLo.current;
-        if (s) s.replayAsync().catch(() => {});
-        else pendingBeep.current = snapPhase;
-      }
     }
-  }, [snapStage, snapState, snapPhase, hapticsOn, soundOn]);
+  }, [snap]);
 
   if (!snap) {
     return <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.paper }]} />;

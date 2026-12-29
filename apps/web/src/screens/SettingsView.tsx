@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from "react";
 import { aggregateStats, clamp } from "@tilemo/core";
 import type { Plan, Settings as SettingsT, ThemeSetting } from "@tilemo/data";
 import { GITHUB_URL, RELEASE_URL } from "@tilemo/share-card";
+import { playWebCue, stopWebAudio, unlockWebAudio } from "../audio/engine";
 import { useDataStore } from "../data";
 
 const THEME_OPTS: { v: ThemeSetting; label: string }[] = [
@@ -121,7 +122,16 @@ export function SettingsView() {
             label="声音"
             hint="收 / 放 切换时播放轻提示音"
             value={settings.sound}
-            onToggle={() => update({ sound: !settings.sound })}
+            onToggle={() => {
+              const nextSound = !settings.sound;
+              update({ sound: nextSound });
+              if (nextSound) {
+                unlockWebAudio();
+                void playWebCue("toggle_soft");
+              } else {
+                stopWebAudio();
+              }
+            }}
           />
           <ToggleRow
             label="触感反馈"

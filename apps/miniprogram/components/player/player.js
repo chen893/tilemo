@@ -54,6 +54,7 @@ Component({
       this.sessionRunSeq = 0;
       this.unsubscribe = null;
       this.lastPhase = "";
+      this.cueTracker = audio.createCueTracker();
       this.pendingMilestone = null;
       this.wantShare = "";
       this.wantOpenConsent = false;
@@ -120,6 +121,7 @@ Component({
           self.wantOpenConsent = false;
           self.clearEndConfirm();
           self.stopPandaLoop();
+          audio.stopAll();
           self.setData({
             visible: false,
             paused: false,
@@ -287,10 +289,14 @@ Component({
       this.sessionRunSeq += 1;
       this.lastSubmitPromise = null;
       this.lastPhase = "";
+      this.cueTracker.reset();
       this.pendingMilestone = null;
       this.wantShare = "";
       this.wantOpenConsent = false;
       this.settings = appStore.getStore().getSettings();
+      if (this.settings && this.settings.sound) {
+        safe(function () { audio.preload(null, { enabled: true }); });
+      }
       this.themeMode = themeUtil.resolve(this.settings && this.settings.theme);
       this.pandaEngine.reset();
       this.clearEndConfirm();
@@ -459,7 +465,9 @@ Component({
       var pauseLabel = paused ? "已暂停" : "";
       var pct = s.totalReps ? Math.round((s.startedReps / s.totalReps) * 100) : 0;
       var phaseSec = s.phase === "contract" ? plan.contract || 1 : plan.relax || 1;
-      var settings = this.settings || appStore.getStore().getSettings();
+      var latestState = appStore.getState();
+      var settings = (latestState && latestState.devicePrefs) || this.settings || appStore.getStore().getSettings();
+      this.settings = settings;
 
       // 仅在云端记录已开启且收到云端确认回执（saved_cloud）后才显示今日进度摘要，避免保存中/未同意/暂存失败时展示虚假或过期统计。
       var doneSummary = "";
@@ -488,6 +496,17 @@ Component({
         paused: paused
       });
 
+      var cueAction = this.cueTracker.next(s);
+      if (cueAction.type === "stop") {
+        safe(function () { audio.stopAll(); });
+      } else if (cueAction.type === "play") {
+        if (settings.sound) {
+          safe(function () { audio.play(cueAction.cue, { enabled: true }); });
+        } else {
+          safe(function () { audio.stopAll(); });
+        }
+      }
+
       if (s.stage === "breath" && s.state === "running" && s.phase !== this.lastPhase) {
         this.lastPhase = s.phase;
         if (settings.haptics) {
@@ -497,7 +516,12 @@ Component({
             }
           });
         }
-        if (settings.sound) safe(function () { audio.play(s.phase); });
+      } else if (cueAction.type === "play" && cueAction.cue === "session_complete" && settings.haptics) {
+        safe(function () {
+          if (wx.vibrateShort) {
+            wx.vibrateShort({ type: "light", fail: function () {} });
+          }
+        });
       }
     },
 
@@ -527,6 +551,7 @@ Component({
 
     pauseIfRunning: function () {
       this.clearEndConfirm();
+      safe(function () { audio.stopAll(); });
       if (this.metro && this.metro._state === "running") {
         this.metro.pause();
         return true;
@@ -558,6 +583,7 @@ Component({
 
     onEnd: function () {
       this.clearEndConfirm();
+      safe(function () { audio.stopAll(); });
       if (this.metro) this.metro.endEarly();
     },
 
