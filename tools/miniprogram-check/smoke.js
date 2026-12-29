@@ -113,7 +113,10 @@ check("history 页渲染 + 选日 + 翻月", () => {
   const today = device.core.todayKey();
   page.onTapDay({ currentTarget: { dataset: { key: today } } });
   assert.ok(page.data.detail, "没有弹出当天明细");
-  assert.ok(page.data.detail.sessions.length >= 3, "明细里没有训练记录");
+  assert.ok(
+    page.data.detail.completedSessions.length + page.data.detail.partialSessions.length >= 3,
+    "明细里没有训练记录"
+  );
   page.onPrevMonth();
   page.onNextMonth();
   page.onGoTrain();

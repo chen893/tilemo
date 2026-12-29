@@ -75,6 +75,13 @@ Page({
 
   onLoad: function () {
     var self = this;
+    this._pageVisible = true;
+    this._stateDirty = false;
+    this._hasRendered = false;
+    this._monthLoading = false;
+    this._monthError = "";
+    this._dayLoading = false;
+    this._dayError = "";
     this.store = appStore.getStore();
     var todayStr = core.todayKey();
     this.cursor = parseDayKeyYearMonth(todayStr);
@@ -89,7 +96,12 @@ Page({
       if (cur.theme === "system") self.setData(theme.apply("system"));
     });
     this.unsubscribeStore = appStore.subscribe(function (state) {
-      self.renderFromState(state);
+      if (self._pageVisible || state.historyMasked || state.accountStatus !== "active") {
+        self._stateDirty = false;
+        self.renderFromState(state);
+      } else {
+        self._stateDirty = true;
+      }
     });
   },
 
@@ -100,14 +112,23 @@ Page({
 
   onShow: function () {
     var self = this;
+    this._pageVisible = true;
     var state = appStore.getState();
-    this.setData(theme.apply(state.devicePrefs.theme));
-    this.renderFromState(state);
+    var nextTheme = theme.apply(state.devicePrefs.theme);
+    var themeChanged =
+      nextTheme.themeClass !== this.data.themeClass ||
+      nextTheme.themeMode !== this.data.themeMode;
+    if (themeChanged) {
+      this.setData(nextTheme);
+    }
+    if (this._stateDirty || themeChanged || !this._hasRendered) {
+      this._stateDirty = false;
+      this.renderFromState(state);
+    }
     if (state.historyMasked) {
       return appStore.verifyOnShow().then(function (res) {
         var next = appStore.getState();
-        self.renderFromState(next);
-        if (next.accountStatus === "active" && !next.historyMasked) {
+        if (self._pageVisible && next.accountStatus === "active" && !next.historyMasked) {
           self.fetchCurrentMonth();
           if (self.data.selectedKey) {
             self.fetchDayDetail(self.data.selectedKey, false);
@@ -125,6 +146,7 @@ Page({
   },
 
   onHide: function () {
+    this._pageVisible = false;
     var p = this.selectComponent("#player");
     if (p) p.pauseIfRunning();
     appStore.setHistoryMasked(true);
@@ -138,18 +160,28 @@ Page({
     var self = this;
     if (!appStore.isCloudRecordingEnabled()) return Promise.resolve({ ok: false });
     var monthKey = formatMonthKey(this.cursor.y, this.cursor.m);
-    this.setData({ monthLoading: true, monthError: "" });
+    this._monthLoading = true;
+    this._monthError = "";
+    if (this._pageVisible) {
+      this.setData({ monthLoading: true, monthError: "" });
+    } else {
+      this._stateDirty = true;
+    }
     return appStore.loadMonth(monthKey).then(function (res) {
-      if (res && res.ok) {
-        self.setData({ monthLoading: false, monthError: "" });
-        self.renderFromState(appStore.getState());
-      } else {
+      var nextError = "";
+      if (!(res && res.ok)) {
         // 查询失败保留本次会话上次结果并提示重试，绝不清空界面
-        var msg =
+        nextError =
           res && res.error && res.error.message
             ? res.error.message
             : "月历读取失败，已保留上次结果，可点击重试。";
-        self.setData({ monthLoading: false, monthError: msg });
+      }
+      self._monthLoading = false;
+      self._monthError = nextError;
+      if (self._pageVisible) {
+        self.setData({ monthLoading: false, monthError: nextError });
+      } else {
+        self._stateDirty = true;
       }
       return res;
     });
@@ -164,27 +196,38 @@ Page({
 
     var reqSeq = (this._dayReqSeq || 0) + 1;
     this._dayReqSeq = reqSeq;
-    this.setData({ dayLoading: true, dayError: "" });
+    this._dayLoading = true;
+    this._dayError = "";
+    if (this._pageVisible) {
+      this.setData({ dayLoading: true, dayError: "" });
+    } else {
+      this._stateDirty = true;
+    }
     return appStore.loadDay(dayKey, cursor ? { cursor: cursor } : {}).then(function (res) {
       if (reqSeq !== self._dayReqSeq || dayKey !== self.data.selectedKey) {
         return res;
       }
-      if (res && res.ok) {
-        self.setData({ dayLoading: false, dayError: "" });
-        self.renderFromState(appStore.getState());
-      } else {
+      var nextError = "";
+      if (!(res && res.ok)) {
         // 查询失败保留本次会话上次结果并提示重试，不清空界面
-        var msg =
+        nextError =
           res && res.error && res.error.message
             ? res.error.message
             : "当日明细读取失败，已保留上次结果，可点击重试。";
-        self.setData({ dayLoading: false, dayError: msg });
+      }
+      self._dayLoading = false;
+      self._dayError = nextError;
+      if (self._pageVisible) {
+        self.setData({ dayLoading: false, dayError: nextError });
+      } else {
+        self._stateDirty = true;
       }
       return res;
     });
   },
 
   renderFromState: function (state) {
+    this._hasRendered = true;
     var st = state || appStore.getState();
     var store = this.store || appStore.getStore();
     var plans = store.getPlans();
@@ -305,7 +348,11 @@ Page({
       monthActiveDays: monthActiveDays,
       cells: cells,
       pendingItems: pendingItems,
-      outboxSyncing: !!outbox.syncing
+      outboxSyncing: !!outbox.syncing,
+      monthLoading: !!this._monthLoading,
+      monthError: this._monthError || "",
+      dayLoading: !!this._dayLoading,
+      dayError: this._dayError || ""
     });
 
     if (this.data.selectedKey) {
@@ -325,7 +372,6 @@ Page({
       for (var p = 0; p < plans.length; p++) planMap[plans[p].id] = plans[p].name;
     }
 
-    var sessions = [];
     var completedSessions = [];
     var partialSessions = [];
     if (entry && entry.sessions) {
@@ -340,7 +386,6 @@ Page({
           subText: clock ? durText + " · " + clock : durText,
           finished: !!ses.finished
         };
-        sessions.push(row);
         if (row.finished) {
           completedSessions.push(row);
         } else {
@@ -379,7 +424,6 @@ Page({
       partialCount: partialCount,
       goal: goal,
       summaryText: summaryText,
-      sessions: sessions,
       completedSessions: completedSessions,
       partialSessions: partialSessions
     };
@@ -388,7 +432,12 @@ Page({
     this.setData({
       detail: detailObj,
       dayHasMore: !!(cachedDay && cachedDay.nextCursor),
-      showGoTrain: isToday && sessions.length === 0 && doneCount === 0 && partialCount === 0
+      showGoTrain:
+        isToday &&
+        completedSessions.length === 0 &&
+        partialSessions.length === 0 &&
+        doneCount === 0 &&
+        partialCount === 0
     });
   },
 
@@ -403,6 +452,8 @@ Page({
     var todayStr = core.todayKey();
     var isCurrentMonth = isCurrentOrFutureMonth(this.cursor, todayStr);
     this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this._dayLoading = false;
+    this._dayError = "";
     this.setData({
       cells: cells,
       selectedKey: key,
@@ -467,6 +518,9 @@ Page({
     }
     this.cursor = { y: y, m: m };
     this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this._dayLoading = false;
+    this._monthError = "";
+    this._dayError = "";
     this.setData({
       selectedKey: "",
       detail: null,
@@ -496,6 +550,9 @@ Page({
     }
     this.cursor = { y: y, m: m };
     this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this._dayLoading = false;
+    this._monthError = "";
+    this._dayError = "";
     this.setData({
       selectedKey: "",
       detail: null,
@@ -516,6 +573,9 @@ Page({
     var todayStr = core.todayKey();
     this.cursor = parseDayKeyYearMonth(todayStr);
     this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this._dayLoading = false;
+    this._monthError = "";
+    this._dayError = "";
     this.setData({
       selectedKey: todayStr,
       isCurrentMonth: true,
