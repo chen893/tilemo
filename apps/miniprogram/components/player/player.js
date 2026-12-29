@@ -41,7 +41,8 @@ Component({
     doneSub: "",
     saveState: "idle",
     saveStatusText: "",
-    paused: false
+    paused: false,
+    confirmingEnd: false
   },
 
   lifetimes: {
@@ -66,8 +67,10 @@ Component({
       this.pandaUseTimeout = false;
       this.pandaLastTs = 0;
       this.themeMode = "light";
+      this.endConfirmTimer = null;
     },
     detached: function () {
+      this.clearEndConfirm();
       this.stopPandaLoop();
       this.teardown();
       audio.dispose();
@@ -76,7 +79,18 @@ Component({
   },
 
   methods: {
+    clearEndConfirm: function () {
+      if (this.endConfirmTimer) {
+        clearTimeout(this.endConfirmTimer);
+        this.endConfirmTimer = null;
+      }
+      if (this.data && this.data.confirmingEnd) {
+        this.setData({ confirmingEnd: false });
+      }
+    },
+
     teardown: function () {
+      this.clearEndConfirm();
       if (this.unsubscribe) {
         this.unsubscribe();
         this.unsubscribe = null;
@@ -104,10 +118,12 @@ Component({
           self.pendingMilestone = null;
           self.wantShare = "";
           self.wantOpenConsent = false;
+          self.clearEndConfirm();
           self.stopPandaLoop();
           self.setData({
             visible: false,
             paused: false,
+            confirmingEnd: false,
             doneSub: "",
             doneSummary: "",
             saveState: "idle",
@@ -277,6 +293,7 @@ Component({
       this.settings = appStore.getStore().getSettings();
       this.themeMode = themeUtil.resolve(this.settings && this.settings.theme);
       this.pandaEngine.reset();
+      this.clearEndConfirm();
 
       if (this.unsubscribe) this.unsubscribe();
       this.unsubscribe = metro.subscribe(function (s) {
@@ -286,6 +303,7 @@ Component({
       this.setData({
         visible: true,
         paused: false,
+        confirmingEnd: false,
         doneSub: "",
         doneSummary: "",
         saveState: "idle",
@@ -450,6 +468,10 @@ Component({
         doneSummary = "今日 " + prog.done + " / " + prog.goal + " 组";
       }
 
+      if (s.stage !== "breath") {
+        this.clearEndConfirm();
+      }
+
       this.setData({
         stage: s.stage,
         phase: s.phase,
@@ -499,22 +521,48 @@ Component({
     },
 
     onTogglePause: function () {
+      this.clearEndConfirm();
       if (this.metro) this.metro.togglePause();
     },
 
     pauseIfRunning: function () {
       if (this.metro && this.metro._state === "running") {
+        this.clearEndConfirm();
         this.metro.pause();
         return true;
       }
       return false;
     },
 
+    onTapEnd: function () {
+      if (this.data.stage !== "breath") {
+        this.clearEndConfirm();
+        this.onEnd();
+        return;
+      }
+      if (this.data.confirmingEnd) {
+        this.clearEndConfirm();
+        this.onEnd();
+        return;
+      }
+      var self = this;
+      this.clearEndConfirm();
+      this.setData({ confirmingEnd: true });
+      this.endConfirmTimer = setTimeout(function () {
+        self.endConfirmTimer = null;
+        if (self.data && self.data.confirmingEnd) {
+          self.setData({ confirmingEnd: false });
+        }
+      }, 3000);
+    },
+
     onEnd: function () {
+      this.clearEndConfirm();
       if (this.metro) this.metro.endEarly();
     },
 
     onCloseTap: function () {
+      this.clearEndConfirm();
       if (!this.metro) return;
       if (this.data.stage === "done") this.metro.close(true);
       else this.metro.endEarly();

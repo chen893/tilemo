@@ -19,19 +19,30 @@
       >{{outboxSyncing ? '重试中…' : '手动重试'}}</view>
     </view>
 
+    <view class="guide-card">
+      <view class="guide-head" bindtap="onToggleGuide">
+        <view class="guide-title-wrap">
+          <text class="guide-title">新手动作要领</text>
+          <text class="guide-sub">发力与呼吸配合指南</text>
+        </view>
+        <text class="guide-toggle">{{showGuide ? '收起' : '展开查看'}}</text>
+      </view>
+      <view class="guide-body" wx:if="{{showGuide}}">
+        <view class="guide-line">呼气时轻轻向上收紧，保持腹部与臀部自然放松；吸气时完全放松，不必屏气，跟着节拍走即可。</view>
+      </view>
+    </view>
+
     <view
       class="plan {{item.id === defaultPlanId ? 'is-default' : ''}}"
       wx:for="{{plans}}"
       wx:key="id"
-      bindtap="onPick"
-      data-id="{{item.id}}"
     >
       <view class="plan-top">
         <view class="plan-name-wrap">
           <text class="plan-name">{{item.name}}</text>
           <view class="tag" wx:if="{{item.id === defaultPlanId}}">默认</view>
         </view>
-        <text class="plan-dur">{{item.durationLabel}} ›</text>
+        <text class="plan-dur">{{item.durationLabel}}</text>
       </view>
       <view class="plan-desc">{{item.desc}}</view>
       <view class="metrics">
@@ -52,11 +63,20 @@
           <text class="metric-value">{{item.sets}} 组</text>
         </view>
       </view>
-    </view>
-
-    <view class="guide-link tap-inline" bindtap="onToggleGuide">{{showGuide ? '收起动作要领' : '第一次练？查看动作要领'}}</view>
-    <view class="guide-box" wx:if="{{showGuide}}">
-      <view class="guide-line">呼气时轻轻向上收紧，保持腹部与臀部自然放松；吸气时完全放松，不必屏气，跟着节拍走即可。</view>
+      <view class="plan-foot">
+        <text class="plan-default-hint" wx:if="{{item.id === defaultPlanId}}">当前默认</text>
+        <view
+          class="plan-btn plan-btn-secondary {{prefSaving ? 'is-disabled' : ''}}"
+          wx:else
+          bindtap="onSetDefault"
+          data-id="{{item.id}}"
+        >{{savingPlanId === item.id ? '设置中…' : '设为默认'}}</view>
+        <view
+          class="plan-btn plan-btn-primary"
+          bindtap="onPick"
+          data-id="{{item.id}}"
+        >立即开始</view>
+      </view>
     </view>
   </view>
 
