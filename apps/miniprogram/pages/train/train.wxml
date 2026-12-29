@@ -1,5 +1,15 @@
 <view class="page {{themeClass}}">
   <view class="screen">
+    <view class="train-banner" wx:if="{{accountStatus === 'idle'}}">
+      <text class="train-banner-text">当前为本地体验模式，训练结束后不保存记录</text>
+      <text class="train-banner-link" bindtap="onOpenConsent">开启云端记录</text>
+    </view>
+
+    <view class="train-banner" wx:elif="{{pendingOutboxCount > 0}}">
+      <text class="train-banner-text">待提交训练 {{pendingOutboxCount}} 条，联网后自动提交</text>
+      <text class="train-banner-link" bindtap="onRetryOutbox">{{outboxSyncing ? '重试中…' : '手动重试'}}</text>
+    </view>
+
     <view
       class="plan {{item.id === defaultPlanId ? 'is-default' : ''}}"
       wx:for="{{plans}}"
@@ -43,4 +53,5 @@
 
   <player id="player" bind:close="onPlayerClose" />
   <share-card id="shareCard" />
+  <consent-modal id="consentModal" bind:opened="onConsentOpened" />
 </view>

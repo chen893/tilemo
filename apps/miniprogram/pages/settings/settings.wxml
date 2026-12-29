@@ -1,21 +1,49 @@
 <view class="page {{themeClass}}">
   <view class="screen">
-    <view class="section-label is-first">每日目标</view>
+    <view class="section-label is-first">云端同步状态</view>
+    <view class="card group">
+      <view class="row">
+        <view class="row-main">
+          <view class="row-title">{{accountStatusLabel}}</view>
+          <view class="row-sub">待提交：{{outboxCount}} 条 · 最近同步：{{lastSyncLabel}}</view>
+        </view>
+        <view class="row-action accent" wx:if="{{accountStatus === 'idle'}}" bindtap="onOpenConsent">开启</view>
+        <view
+          class="row-action accent"
+          wx:elif="{{outboxCount > 0 || accountStatus === 'auth_failed' || accountStatus === 'deletion_pending_offline'}}"
+          bindtap="onRetrySync"
+        >{{outboxSyncing ? '同步中…' : '重试'}}</view>
+      </view>
+    </view>
+
+    <view class="section-label">每日目标（云端偏好）</view>
     <view class="card group">
       <view class="row">
         <view class="row-main">
           <view class="row-title">每天几组</view>
-          <view class="row-sub">连续达标即计入连续天数</view>
+          <view class="row-sub">连续达标即计入连续天数（v{{prefVersion}}）</view>
         </view>
         <view class="stepper">
-          <view class="step {{goal <= 1 ? 'is-off' : ''}}" bindtap="onGoalMinus">−</view>
+          <view class="step {{goal <= 1 || !cloudEnabled ? 'is-off' : ''}}" bindtap="onGoalMinus">−</view>
           <view class="step-value">{{goal}}</view>
-          <view class="step {{goal >= 8 ? 'is-off' : ''}}" bindtap="onGoalPlus">+</view>
+          <view class="step {{goal >= 8 || !cloudEnabled ? 'is-off' : ''}}" bindtap="onGoalPlus">+</view>
+        </view>
+      </view>
+      <view class="inline-notice" wx:if="{{goalNotice}}">{{goalNotice}}</view>
+      <view class="inline-error" wx:if="{{prefError}}">{{prefError}}</view>
+      <view class="conflict-box" wx:if="{{prefConflict}}">
+        <view class="conflict-title">云端偏好版本冲突（最新 v{{prefConflict.latestVersion}}）</view>
+        <view class="conflict-desc">
+          云端最新值：每日 {{prefConflict.latestGoal}} 组 · 默认方案「{{prefConflict.latestPlanName}}」。请核对后选择：
+        </view>
+        <view class="conflict-actions">
+          <view class="conflict-btn is-primary" bindtap="onResolveConflictRetry">按我的修改重新提交</view>
+          <view class="conflict-btn" bindtap="onResolveConflictKeepCloud">保留云端最新值</view>
         </view>
       </view>
     </view>
 
-    <view class="section-label">默认方案</view>
+    <view class="section-label">默认方案（云端偏好）</view>
     <view class="card">
       <view class="plan-grid">
         <view
@@ -26,10 +54,10 @@
           data-id="{{item.id}}"
         >{{item.name}}</view>
       </view>
-      <view class="plan-hint">用于今日页一键开练</view>
+      <view class="plan-hint">用于今日页一键开练（在线保存，跨设备同步）</view>
     </view>
 
-    <view class="section-label">体验</view>
+    <view class="section-label">本机体验偏好（离线可改）</view>
     <view class="card group">
       <view class="row" bindtap="onToggleSound">
         <view class="row-main">
@@ -54,9 +82,17 @@
         </view>
         <view class="sw {{dailyQuote ? 'is-on' : ''}}"><view class="sw-knob"></view></view>
       </view>
+      <view class="divider"></view>
+      <view class="row" bindtap="onResetDevicePrefs">
+        <view class="row-main">
+          <view class="row-title">重置本机体验偏好</view>
+          <view class="row-sub">仅恢复本机外观、声音、触感与每日一句默认值</view>
+        </view>
+        <view class="row-action">重置</view>
+      </view>
     </view>
 
-    <view class="section-label">外观</view>
+    <view class="section-label">外观（本机偏好）</view>
     <view class="seg theme-seg">
       <view
         class="seg-item {{themeValue === item.v ? 'is-on' : ''}}"
@@ -67,17 +103,64 @@
       >{{item.label}}</view>
     </view>
 
-    <view class="section-label">数据</view>
+    <view class="section-label">数据导出与清理</view>
     <view class="card">
-      <view class="btn-deep {{hasLogs ? '' : 'is-disabled'}}" bindtap="onExport">导出我的数据</view>
+      <view class="btn-deep {{canExport && !exportBusy ? '' : 'is-disabled'}}" bindtap="onExport">
+        {{exportBusy ? '正在分页导出云端数据…' : '导出全量云端数据'}}
+      </view>
       <view class="card-hint">{{storageHint}}</view>
+
       <view class="divider data-divider"></view>
-      <view class="row" bindtap="onClear">
+      <view class="row" bindtap="onClearLocalCache">
         <view class="row-main">
-          <view class="row-title">清空记录与设置</view>
-          <view class="row-sub">删除后无法恢复，建议先导出备份</view>
+          <view class="row-title">清理本机缓存</view>
+          <view class="row-sub">仅清理本机内存视图与临时导出文件，保留待提交项及云端数据</view>
         </view>
-        <view class="row-action danger">清空</view>
+        <view class="row-action">清理</view>
+      </view>
+
+      <view class="divider"></view>
+      <view class="row" bindtap="onDiscardOutbox">
+        <view class="row-main">
+          <view class="row-title">丢弃待提交项</view>
+          <view class="row-sub">放弃本机尚未上传的 {{outboxCount}} 条训练记录（需二次确认）</view>
+        </view>
+        <view class="row-action danger">丢弃</view>
+      </view>
+
+      <view class="divider"></view>
+      <view class="row" bindtap="onWithdrawAndDelete">
+        <view class="row-main">
+          <view class="row-title">撤回同意并删除云端记录</view>
+          <view class="row-sub">删除全部云端记录与账号关联（可先导出，需二次确认）</view>
+        </view>
+        <view class="row-action danger">删除</view>
+      </view>
+
+      <view class="deletion-box" wx:if="{{deletionNotice || deletion || pendingDeletion}}">
+        <view class="deletion-text">{{deletionNotice}}</view>
+        <view
+          class="deletion-link"
+          wx:if="{{deletion && deletion.jobId}}"
+          bindtap="onCheckDeletionStatus"
+        >查询删除进度（{{deletionStateLabel}}）</view>
+      </view>
+    </view>
+
+    <view class="section-label">隐私与说明</view>
+    <view class="card group">
+      <view class="row" bindtap="onTogglePrivacyGuide">
+        <view class="row-main">
+          <view class="row-title">小程序隐私保护指引与云同步说明</view>
+          <view class="row-sub">字段、用途、保存期限、导出与删除方式（{{consentVersion}}）</view>
+        </view>
+        <view class="row-action">{{showPrivacyGuide ? '收起' : '查看'}}</view>
+      </view>
+      <view class="privacy-body" wx:if="{{showPrivacyGuide}}">
+        <view class="privacy-sec" wx:for="{{privacySections}}" wx:key="heading">
+          <view class="privacy-h">{{item.heading}}</view>
+          <view class="privacy-p">{{item.body}}</view>
+        </view>
       </view>
     </view>
 
@@ -94,7 +177,9 @@
 
     <view class="about">
       <view class="about-line">提了么 {{version}}</view>
-      <view class="about-line">数据保存在本机，只有你打开小程序时才会读取。</view>
+      <view class="about-line">开启云端记录后，训练记录按当前微信账号同步至微信云开发；未开启时仅本地体验，不保存记录。</view>
     </view>
   </view>
+
+  <consent-modal id="consentModal" bind:opened="onConsentOpened" />
 </view>

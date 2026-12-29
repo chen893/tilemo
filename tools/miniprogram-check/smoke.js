@@ -207,6 +207,44 @@ cloudService.setTransport(({ envelope }) => {
       }
     });
   }
+  if (envelope.action === "history.month") {
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        revision: 3,
+        days: [{ dayKey: today, goalGroups: smokeGoalGroups, completedCount: 3, partialCount: 0, revision: 3 }]
+      }
+    });
+  }
+  if (envelope.action === "history.day") {
+    const cached = appStore.getContainer().state.dayCache[envelope.data.dayKey];
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        day: (cached && cached.day) || { dayKey: envelope.data.dayKey, goalGroups: smokeGoalGroups, completedCount: 0, partialCount: 0, revision: 3 },
+        items: (cached && cached.items) || [],
+        nextCursor: null
+      }
+    });
+  }
+  if (envelope.action === "data.export") {
+    const cached = appStore.getContainer().state.dayCache[today];
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        exportedAt: new Date().toISOString(),
+        snapshotRevision: 3,
+        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
+        summary: appStore.getState().summary,
+        dailyStats: cached && cached.day ? [cached.day] : [],
+        sessions: (cached && cached.items) || [],
+        nextCursor: null
+      }
+    });
+  }
   return Promise.resolve({ ok: true, requestId: envelope.requestId, data: {} });
 });
 
@@ -305,8 +343,6 @@ check("settings 页读写 + 主题切换", () => {
   const page = makePage("pages/settings/settings.js");
   page.onLoad();
   page.onShow();
-  page.onGoalPlus();
-  if (page.data.goal !== 4) throw new Error("目标没加 1");
   page.onPickTheme({ currentTarget: { dataset: { v: "dark" } } });
   if (page.data.themeClass !== "t-dark") throw new Error("深色主题没生效");
   page.onPickTheme({ currentTarget: { dataset: { v: "light" } } });
@@ -316,62 +352,22 @@ check("settings 页读写 + 主题切换", () => {
   if (page.data.sound === beforeSound) throw new Error("声音开关没切换");
   page.onToggleHaptics();
   page.onToggleQuote();
-  page.onExport();
-  page.exportFile();
-  page.exportClipboard();
-  page.onClear();
+  page.onResetDevicePrefs();
+  if (page.data.sound !== true) throw new Error("本机体验偏好重置未生效");
+  page.onClearLocalCache();
+  page.onUnload();
 });
 
-check("取消转发不会复制训练备份，导出文件会被清理", () => {
+check("清理本机缓存保留本机偏好，并清理临时导出文件", () => {
   const page = makePage("pages/settings/settings.js");
   page.onLoad();
-  const share = wx.shareFileMessage;
-  const clipboardCount = clipboard.length;
-  try {
-    page.exportFile();
-    assert.equal(files.size, 0, "成功发送后仍有备份文件");
-    wx.shareFileMessage = (options) => {
-      assert.ok(files.has(options.filePath), "发送时备份文件不存在");
-      const result = { errMsg: "shareFileMessage:fail cancel" };
-      if (options.fail) options.fail(result);
-      if (options.complete) options.complete(result);
-    };
-    page.exportFile();
-    assert.equal(clipboard.length, clipboardCount, "取消分享时写入了剪贴板");
-    assert.equal(files.size, 0, "取消分享后仍有备份文件");
-    delete wx.shareFileMessage;
-    page.exportFile();
-    assert.equal(clipboard.length, clipboardCount, "不支持分享时写入了剪贴板");
-  } finally {
-    wx.shareFileMessage = share;
-    files.clear();
-  }
-});
-
-check("删除失败后保留真实状态，重试可以清除旧备份和命名空间存储", () => {
-  const page = makePage("pages/settings/settings.js");
-  page.onLoad();
-  const key = "tilemo:wx:v1:device_prefs";
-  page.store.setSettings(Object.assign({}, page.store.getSettings(), { sound: false }));
-  const remove = wx.removeStorageSync;
-  const before = log.length;
-  try {
-    wx.removeStorageSync = (name) => {
-      if (name === key) throw new Error("存储暂不可用");
-      remove(name);
-    };
-    page.onClear();
-    assert.ok(storage.has(key));
-    assert.ok(!log.slice(before).some((entry) => entry[1] === "已清空"));
-  } finally {
-    wx.removeStorageSync = remove;
-  }
+  files.set("/tmp/tilemo-export-2026-01-01.json", "{}");
   files.set("/tmp/tgm-data-2026-01-01.json", "{}");
   files.set("/tmp/other.json", "{}");
-  page.onClear();
-  assert.ok(!storage.has(key));
+  page.onClearLocalCache();
   assert.deepEqual(Array.from(files.keys()), ["/tmp/other.json"]);
   files.clear();
+  page.onUnload();
 });
 
 check("普通转发不使用预览过的训练卡", () => {
@@ -499,7 +495,13 @@ shareCheck()
     const p2Run = spawnSync(process.execPath, [path.join(__dirname, "p2-cloud.js")], {
       stdio: "inherit"
     });
+    const p3Run = spawnSync(process.execPath, [path.join(__dirname, "p3-pages.js")], {
+      stdio: "inherit"
+    });
     // Metro 的 interval 还挂着，主动退出，避免命令行挂死
-    const failed = results.filter((r) => r.startsWith("FAIL")).length + (p2Run.status || 0);
+    const failed =
+      results.filter((r) => r.startsWith("FAIL")).length +
+      (p2Run.status || 0) +
+      (p3Run.status || 0);
     setTimeout(() => process.exit(failed ? 1 : 0), 20);
   });

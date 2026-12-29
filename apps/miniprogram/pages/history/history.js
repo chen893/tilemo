@@ -1,3 +1,9 @@
+// 记录页（P3）：
+// 1. 按月份调用 history.month 拉取月历汇总，点击某天分页调用 history.day 查询明细；
+// 2. 完整训练与部分训练分开展示；热力图中仅有部分训练标「练过」，不标达标；
+// 3. 本机待提交条目单列展示（可手动重试），绝不重复计入云端统计；
+// 4. 查询失败保留本次会话上次结果并提示重试，不清空界面；支持隐私遮蔽与未开启引导。
+
 var core = require("../../lib/core");
 var appStore = require("../../utils/app-store");
 var shareLib = require("../../lib/share");
@@ -5,10 +11,24 @@ var theme = require("../../lib/theme");
 
 var DOW = ["日", "一", "二", "三", "四", "五", "六"];
 
+function formatMonthKey(y, m) {
+  return y + "-" + core.pad2(m + 1);
+}
+
+function outboxStatusLabel(status) {
+  if (status === "submitting") return "提交中…";
+  if (status === "blocked_conflict") return "冲突待处理";
+  if (status === "blocked_auth") return "待核验身份";
+  if (status === "paused_retry") return "已暂停自动重试";
+  return "待联网提交";
+}
+
 Page({
   data: {
     themeClass: "",
     themeMode: "light",
+    viewState: "idle", // idle | loading | active | error | masked | deleting
+    errorText: "",
     streakCurrent: 0,
     totalDays: 0,
     totalSessions: 0,
@@ -17,7 +37,14 @@ Page({
     cells: [],
     selectedKey: "",
     detail: null,
-    showGoTrain: false
+    showGoTrain: false,
+    monthLoading: false,
+    monthError: "",
+    dayLoading: false,
+    dayError: "",
+    dayHasMore: false,
+    pendingItems: [],
+    outboxSyncing: false
   },
 
   onLoad: function () {
@@ -25,6 +52,8 @@ Page({
     this.store = appStore.getStore();
     var now = new Date();
     this.cursor = { y: now.getFullYear(), m: now.getMonth() };
+    this.lastGoodCells = [];
+    this.lastGoodDetail = null;
     this.setData({ selectedKey: core.todayKey() });
     var s = this.store.getSettings();
     this.setData(theme.apply(s.theme));
@@ -32,16 +61,26 @@ Page({
       var cur = self.store.getSettings();
       if (cur.theme === "system") self.setData(theme.apply("system"));
     });
+    this.unsubscribeStore = appStore.subscribe(function (state) {
+      self.renderFromState(state);
+    });
   },
 
   onUnload: function () {
     if (this.unwatch) this.unwatch();
+    if (this.unsubscribeStore) this.unsubscribeStore();
   },
 
   onShow: function () {
-    var s = this.store.getSettings();
-    this.setData(theme.apply(s.theme));
-    this.refresh();
+    var state = appStore.getState();
+    this.setData(theme.apply(state.devicePrefs.theme));
+    this.renderFromState(state);
+    if (state.accountStatus === "active" && !state.historyMasked) {
+      this.fetchCurrentMonth();
+      if (this.data.selectedKey) {
+        this.fetchDayDetail(this.data.selectedKey, false);
+      }
+    }
   },
 
   onHide: function () {
@@ -50,13 +89,89 @@ Page({
   },
 
   refresh: function () {
-    var store = this.store;
-    var stats = core.aggregateStats(store);
-    var streak = store.getStreak();
+    this.renderFromState(appStore.getState());
+  },
+
+  fetchCurrentMonth: function () {
+    var self = this;
+    if (!appStore.isCloudRecordingEnabled()) return Promise.resolve({ ok: false });
+    var monthKey = formatMonthKey(this.cursor.y, this.cursor.m);
+    this.setData({ monthLoading: true, monthError: "" });
+    return appStore.loadMonth(monthKey).then(function (res) {
+      if (res && res.ok) {
+        self.setData({ monthLoading: false, monthError: "" });
+        self.renderFromState(appStore.getState());
+      } else {
+        // 查询失败保留本次会话上次结果并提示重试，绝不清空界面
+        var msg =
+          res && res.error && res.error.message
+            ? res.error.message
+            : "月历读取失败，已保留上次结果，可点击重试。";
+        self.setData({ monthLoading: false, monthError: msg });
+      }
+      return res;
+    });
+  },
+
+  fetchDayDetail: function (dayKey, loadMore) {
+    var self = this;
+    if (!dayKey || !appStore.isCloudRecordingEnabled()) return Promise.resolve({ ok: false });
+    var cached = appStore.getDayCache(dayKey);
+    var cursor = loadMore && cached ? cached.nextCursor : undefined;
+    if (loadMore && !cursor) return Promise.resolve({ ok: true, done: true });
+
+    this.setData({ dayLoading: true, dayError: "" });
+    return appStore.loadDay(dayKey, cursor ? { cursor: cursor } : {}).then(function (res) {
+      if (res && res.ok) {
+        self.setData({ dayLoading: false, dayError: "" });
+        self.renderFromState(appStore.getState());
+      } else {
+        // 查询失败保留本次会话上次结果并提示重试，不清空界面
+        var msg =
+          res && res.error && res.error.message
+            ? res.error.message
+            : "当日明细读取失败，已保留上次结果，可点击重试。";
+        self.setData({ dayLoading: false, dayError: msg });
+      }
+      return res;
+    });
+  },
+
+  renderFromState: function (state) {
+    var st = state || appStore.getState();
+    var store = this.store || appStore.getStore();
     var plans = store.getPlans();
     var planMap = {};
     for (var p = 0; p < plans.length; p++) planMap[plans[p].id] = plans[p].name;
 
+    var viewState = "idle";
+    if (st.historyMasked) {
+      viewState = "masked";
+    } else if (st.accountStatus === "loading") {
+      viewState = "loading";
+    } else if (st.accountStatus === "auth_failed") {
+      viewState = "error";
+    } else if (
+      st.accountStatus === "deleting" ||
+      st.accountStatus === "deletion_pending_offline"
+    ) {
+      viewState = "deleting";
+    } else if (st.accountStatus === "active") {
+      viewState = "active";
+    }
+
+    if (viewState !== "active") {
+      this.setData({
+        viewState: viewState,
+        errorText:
+          (st.lastError && st.lastError.message) || "暂时无法读取云端记录，请检查网络后重试。",
+        pendingItems: []
+      });
+      return;
+    }
+
+    var stats = core.aggregateStats(store);
+    var streak = store.getStreak();
     var y = this.cursor.y;
     var m = this.cursor.m;
     var firstDay = new Date(y, m, 1).getDay();
@@ -66,13 +181,24 @@ Page({
     var i;
 
     for (i = 0; i < firstDay; i++) {
-      cells.push({ idx: "e" + i, empty: true, key: "", day: 0, level: 0, doneCount: 0, totalCount: 0 });
+      cells.push({ idx: "e" + i, empty: true, key: "", day: 0, level: 0, doneCount: 0, partialCount: 0, totalCount: 0 });
     }
     for (var d = 1; d <= daysInMonth; d++) {
       var key = core.ymd(new Date(y, m, d));
       var entry = store.getDay(key);
       var doneCount = core.completedCountOfDay(entry);
-      var totalCount = entry && entry.sessions ? entry.sessions.length : 0;
+      var partialCount = entry && typeof entry.partialCount === "number" ? entry.partialCount : 0;
+      var totalCount =
+        entry && entry.sessions && entry.sessions.length
+          ? entry.sessions.length
+          : doneCount + partialCount;
+      // 热力图中仅有部分训练标「练过」，不标达标（level 固定为 1）
+      var cntLabel = "";
+      if (doneCount > 0) {
+        cntLabel = doneCount + "组";
+      } else if (partialCount > 0 || totalCount > 0) {
+        cntLabel = "练过";
+      }
       cells.push({
         idx: key,
         empty: false,
@@ -80,61 +206,128 @@ Page({
         day: d,
         level: core.levelOfDay(entry),
         doneCount: doneCount,
+        partialCount: partialCount,
         totalCount: totalCount,
-        cntLabel: totalCount > 0 ? (doneCount > 0 ? doneCount + "组" : "部分") : "",
+        cntLabel: cntLabel,
         isToday: key === todayStr,
         isFuture: key > todayStr,
         selected: key === this.data.selectedKey
       });
     }
 
+    this.lastGoodCells = cells;
+
+    // 本机待提交条目单列展示，绝不计入云端统计
+    var outbox = st.outbox || { items: [], syncing: false };
+    var rawPending = Array.isArray(outbox.items) ? outbox.items : [];
+    var pendingItems = [];
+    for (var k = 0; k < rawPending.length; k++) {
+      var item = rawPending[k];
+      pendingItems.push({
+        sessionId: item.sessionId,
+        planName: planMap[item.planId] || item.planId,
+        reps: item.completedReps,
+        finished: !!item.finished,
+        dayKey: core.computeDayKey(item.endedAtMs, item.offsetMin),
+        clock: core.formatClock(item.endedAtMs),
+        status: item.status,
+        statusLabel: outboxStatusLabel(item.status),
+        errorMessage: item.lastErrorMessage || ""
+      });
+    }
+
     this.setData({
+      viewState: "active",
       streakCurrent: streak.current || 0,
       totalDays: stats.totalDays,
       totalSessions: stats.completedSessions,
       cursorLabel: y + " · " + core.pad2(m + 1),
-      cells: cells
+      cells: cells,
+      pendingItems: pendingItems,
+      outboxSyncing: !!outbox.syncing
     });
 
-    if (this.data.selectedKey) this.applyDetail(this.data.selectedKey, planMap);
+    if (this.data.selectedKey) {
+      this.applyDetail(this.data.selectedKey, planMap);
+    }
   },
 
   applyDetail: function (key, planMap) {
-    var store = this.store;
+    var store = this.store || appStore.getStore();
+    var state = appStore.getState();
     var entry = store.getDay(key);
+    var cachedDay = appStore.getDayCache(key);
     var settings = store.getSettings();
     var plans = store.getPlans();
     if (!planMap) {
       planMap = {};
       for (var p = 0; p < plans.length; p++) planMap[plans[p].id] = plans[p].name;
     }
+
     var sessions = [];
+    var completedSessions = [];
+    var partialSessions = [];
     if (entry && entry.sessions) {
       for (var i = 0; i < entry.sessions.length; i++) {
         var ses = entry.sessions[i];
         var clock = core.formatClock(ses.ts);
         var durText = core.formatDuration(ses.durationSec);
-        sessions.push({
-          idx: key + "-" + i,
+        var row = {
+          idx: ses.sessionId || key + "-" + i,
           planName: planMap[ses.planId] || "自定义",
           reps: ses.completedReps,
           subText: clock ? durText + " · " + clock : durText,
           finished: !!ses.finished
-        });
+        };
+        sessions.push(row);
+        if (row.finished) {
+          completedSessions.push(row);
+        } else {
+          partialSessions.push(row);
+        }
       }
     }
+
     var isToday = key === core.todayKey();
     var doneCount = core.completedCountOfDay(entry);
-    var goal = entry ? entry.goalGroups : isToday ? settings.dailyGoalGroups || 3 : 0;
+    var partialCount = entry && typeof entry.partialCount === "number" ? entry.partialCount : partialSessions.length;
+    var hasRecord = doneCount > 0 || partialCount > 0;
+    // 有记录日读取 daily_stats.goalGroups 快照；无记录的今天读取当前偏好
+    var goal =
+      hasRecord && entry && typeof entry.goalGroups === "number" && entry.goalGroups > 0
+        ? entry.goalGroups
+        : isToday
+          ? (state.preferences && state.preferences.dailyGoalGroups) || settings.dailyGoalGroups || 3
+          : 0;
+    var summaryText = "未训练";
+    if (goal > 0) {
+      summaryText =
+        "已完成 " +
+        doneCount +
+        " / " +
+        goal +
+        " 组" +
+        (partialCount > 0 ? " · 部分 " + partialCount + " 次" : "");
+    } else if (partialCount > 0) {
+      summaryText = "部分训练 " + partialCount + " 次";
+    }
+
+    var detailObj = {
+      label: key.replace(/-/g, ".").slice(5) + (isToday ? " · 今天" : ""),
+      count: doneCount,
+      partialCount: partialCount,
+      goal: goal,
+      summaryText: summaryText,
+      sessions: sessions,
+      completedSessions: completedSessions,
+      partialSessions: partialSessions
+    };
+    this.lastGoodDetail = detailObj;
+
     this.setData({
-      detail: {
-        label: key.replace(/-/g, ".").slice(5) + (isToday ? " · 今天" : ""),
-        count: doneCount,
-        goal: goal,
-        summaryText: goal > 0 ? "已完成 " + doneCount + " / " + goal + " 组" : "未训练",
-        sessions: sessions
-      },
-      showGoTrain: isToday && sessions.length === 0
+      detail: detailObj,
+      dayHasMore: !!(cachedDay && cachedDay.nextCursor),
+      showGoTrain: isToday && sessions.length === 0 && doneCount === 0 && partialCount === 0
     });
   },
 
@@ -146,8 +339,51 @@ Page({
     for (var i = 0; i < cells.length; i++) {
       if (!cells[i].empty) cells[i].selected = cells[i].key === key;
     }
-    this.setData({ cells: cells, selectedKey: key });
+    this.setData({ cells: cells, selectedKey: key, dayError: "" });
     this.applyDetail(key);
+    if (appStore.isCloudRecordingEnabled()) {
+      this.fetchDayDetail(key, false);
+    }
+  },
+
+  onLoadMoreDay: function () {
+    if (!this.data.selectedKey || this.data.dayLoading || !this.data.dayHasMore) return;
+    return this.fetchDayDetail(this.data.selectedKey, true);
+  },
+
+  onRetryMonth: function () {
+    return this.fetchCurrentMonth();
+  },
+
+  onRetryDay: function () {
+    if (!this.data.selectedKey) return;
+    return this.fetchDayDetail(this.data.selectedKey, false);
+  },
+
+  onRetryAccount: function () {
+    return appStore.resumeAccount({ autoFlush: true });
+  },
+
+  onRetryOutbox: function () {
+    return appStore.flushOutbox({ force: true });
+  },
+
+  onRetryPendingItem: function (e) {
+    var sid = e.currentTarget.dataset.sid;
+    if (!sid) return;
+    return appStore.retryOutboxItem(sid);
+  },
+
+  onOpenConsent: function () {
+    var modal = this.selectComponent("#consentModal");
+    if (modal && typeof modal.open === "function") modal.open();
+  },
+
+  onConsentOpened: function () {
+    this.fetchCurrentMonth();
+    if (this.data.selectedKey) {
+      this.fetchDayDetail(this.data.selectedKey, false);
+    }
   },
 
   onPrevMonth: function () {
@@ -158,8 +394,11 @@ Page({
       y -= 1;
     }
     this.cursor = { y: y, m: m };
-    this.setData({ selectedKey: "", detail: null, showGoTrain: false });
+    this.setData({ selectedKey: "", detail: null, showGoTrain: false, monthError: "", dayError: "" });
     this.refresh();
+    if (appStore.isCloudRecordingEnabled()) {
+      this.fetchCurrentMonth();
+    }
   },
 
   onNextMonth: function () {
@@ -170,8 +409,11 @@ Page({
       y += 1;
     }
     this.cursor = { y: y, m: m };
-    this.setData({ selectedKey: "", detail: null, showGoTrain: false });
+    this.setData({ selectedKey: "", detail: null, showGoTrain: false, monthError: "", dayError: "" });
     this.refresh();
+    if (appStore.isCloudRecordingEnabled()) {
+      this.fetchCurrentMonth();
+    }
   },
 
   onGoTrain: function () {

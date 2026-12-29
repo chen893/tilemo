@@ -197,3 +197,138 @@
   font-size: 28rpx;
   font-weight: 700;
 }
+
+.state-card {
+  padding: 40rpx 36rpx;
+  border-radius: 32rpx;
+  border: 2rpx solid var(--rule);
+  background: var(--paper-soft);
+}
+
+.state-title {
+  font-size: 34rpx;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.state-desc {
+  margin-top: 14rpx;
+  font-size: 26rpx;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.state-btn {
+  margin-top: 28rpx;
+  height: 82rpx;
+  font-size: 28rpx;
+}
+
+.pending-card {
+  margin-top: 28rpx;
+  padding: 26rpx 28rpx;
+  border-radius: 28rpx;
+  border: 2rpx solid var(--accent-soft);
+  background: var(--paper-soft);
+}
+
+.pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12rpx;
+}
+
+.pending-title {
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pending-link {
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.pending-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16rpx 0;
+  border-top: 2rpx solid var(--rule);
+}
+
+.pending-main {
+  flex: 1;
+  min-width: 0;
+  padding-right: 16rpx;
+}
+
+.pending-name {
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pending-sub {
+  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: var(--text-3);
+}
+
+.pending-err {
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: var(--danger);
+}
+
+.pending-retry {
+  padding: 10rpx 24rpx;
+  border-radius: 32rpx;
+  border: 2rpx solid var(--accent);
+  font-size: 24rpx;
+  font-weight: 600;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.inline-banner {
+  margin: 16rpx 0;
+  padding: 16rpx 22rpx;
+  border-radius: 18rpx;
+  background: var(--paper-deep);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.inline-banner-text {
+  font-size: 24rpx;
+  color: var(--danger);
+  flex: 1;
+}
+
+.inline-banner-link {
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--accent);
+  margin-left: 16rpx;
+}
+
+.group-subhead {
+  margin-top: 24rpx;
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--text-3);
+}
+
+.load-more {
+  margin-top: 24rpx;
+  padding: 18rpx 0;
+  text-align: center;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--accent);
+  border-top: 2rpx solid var(--rule);
+}

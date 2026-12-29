@@ -139,7 +139,7 @@ Component({
       if (!appStore.isCloudRecordingEnabled()) {
         this.setData({
           saveState: "completed_local",
-          saveStatusText: "已完成训练（未开启云端记录）"
+          saveStatusText: "已完成训练（未开启云端记录，本次不保存）"
         });
         return;
       }
@@ -154,12 +154,13 @@ Component({
         durationSec: durationSec,
         finished: isFinished
       };
+      this.lastSubmittedPayload = payload;
 
       var self = this;
       var runSeq = this.sessionRunSeq;
       this.setData({
         saveState: "saving",
-        saveStatusText: "正在保存..."
+        saveStatusText: "正在保存到云端…"
       });
 
       this.lastSubmitPromise = appStore.submitSession(payload).then(function (res) {
@@ -184,13 +185,66 @@ Component({
           return res;
         }
         var errMsg =
-          res && res.error && res.error.message ? res.error.message : "保存失败，请稍后重试";
+          res && res.error && res.error.message ? res.error.message : "暂存失败或保存失败，请稍后重试";
         self.setData({
           saveState: "save_failed",
           saveStatusText: errMsg
         });
         return res;
       });
+    },
+
+    onRetrySave: function () {
+      var self = this;
+      if (!this.currentSessionId || !appStore.isCloudRecordingEnabled()) return;
+      var runSeq = this.sessionRunSeq;
+      this.setData({
+        saveState: "saving",
+        saveStatusText: "正在重新提交到云端…"
+      });
+      var hasOutboxItem = false;
+      var snap = appStore.getState().outbox;
+      if (snap && Array.isArray(snap.items)) {
+        for (var i = 0; i < snap.items.length; i++) {
+          if (snap.items[i].sessionId === this.currentSessionId) {
+            hasOutboxItem = true;
+            break;
+          }
+        }
+      }
+      var req = hasOutboxItem
+        ? appStore.retryOutboxItem(this.currentSessionId)
+        : this.lastSubmittedPayload
+          ? appStore.submitSession(this.lastSubmittedPayload)
+          : Promise.resolve({ ok: false, error: { message: "无可重试记录" } });
+
+      this.lastSubmitPromise = req.then(function (res) {
+        if (runSeq !== self.sessionRunSeq) return res;
+        if (res && res.ok && (res.state === "saved_cloud" || res.data)) {
+          var prog = appStore.getTodayProgress(appStore.getStore());
+          self.setData({
+            saveState: "saved_cloud",
+            saveStatusText: "已保存到云端",
+            doneSummary: "今日 " + prog.done + " / " + prog.goal + " 组"
+          });
+          return res;
+        }
+        if (res && res.state === "queued_offline") {
+          self.setData({
+            saveState: "queued_offline",
+            saveStatusText: "已暂存，联网后提交"
+          });
+          return res;
+        }
+        var errMsg =
+          res && res.error && res.error.message ? res.error.message : "暂存失败或保存失败，请稍后重试";
+        self.setData({
+          saveState: "save_failed",
+          saveStatusText: errMsg
+        });
+        return res;
+      });
+      return this.lastSubmitPromise;
     },
 
     start: function (plan) {

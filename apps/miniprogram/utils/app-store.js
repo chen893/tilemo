@@ -12,6 +12,55 @@ var outboxLib = require("../services/outbox");
 
 var ERROR_CODES = cloudEnv.ERROR_CODES;
 var K_SESSION_META = cloudEnv.STORAGE_NAMESPACE + ":session_meta";
+var K_PENDING_DELETION = cloudEnv.STORAGE_NAMESPACE + ":pending_deletion";
+var K_DELETION_RECEIPT = cloudEnv.STORAGE_NAMESPACE + ":deletion_receipt";
+
+function readJsonKey(adapter, key) {
+  try {
+    var raw = adapter.getItem(key);
+    if (!raw) return null;
+    return typeof raw === "string" ? JSON.parse(raw) : raw;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeJsonKey(adapter, key, val) {
+  try {
+    if (!val) {
+      adapter.removeItem(key);
+    } else {
+      adapter.setItem(key, JSON.stringify(val));
+    }
+  } catch (e) {
+    // 元数据写盘失败不阻断内存态运行
+  }
+}
+
+function readPendingDeletion(adapter) {
+  var parsed = readJsonKey(adapter, K_PENDING_DELETION);
+  if (!parsed || !parsed.operationId || !parsed.accountId) return null;
+  return parsed;
+}
+
+function writePendingDeletion(adapter, val) {
+  writeJsonKey(adapter, K_PENDING_DELETION, val);
+}
+
+function readDeletionReceipt(adapter) {
+  var parsed = readJsonKey(adapter, K_DELETION_RECEIPT);
+  if (!parsed || !parsed.jobId) return null;
+  return parsed;
+}
+
+function writeDeletionReceipt(adapter, val) {
+  writeJsonKey(adapter, K_DELETION_RECEIPT, val);
+}
+
+function generateOperationId() {
+  var rand = Math.floor(Math.random() * 0x100000000).toString(36);
+  return "del_" + Date.now().toString(36) + "_" + rand;
+}
 
 function createEmptySummary(goalGroups) {
   return {
@@ -94,8 +143,16 @@ function AppStoreContainer(options) {
 AppStoreContainer.prototype._initState = function () {
   var devicePrefs = this.deviceStore.getDevicePrefs();
   var envStatus = cloudEnv.resolveCloudEnv();
+  var pendingDeletion = readPendingDeletion(this.adapter);
+  var deletionReceipt = readDeletionReceipt(this.adapter);
+  var initialStatus = "idle";
+  if (pendingDeletion) {
+    initialStatus = "deletion_pending_offline";
+  } else if (deletionReceipt && deletionReceipt.state && deletionReceipt.state !== "completed") {
+    initialStatus = "deleting";
+  }
   this.state = {
-    accountStatus: "idle", // idle(未开启) | loading(加载中) | active(已开启) | deleting(删除中) | auth_failed(核验失败)
+    accountStatus: initialStatus, // idle(未开启) | loading(加载中) | active(已开启) | deleting(删除中) | deletion_pending_offline(待联网删除) | auth_failed(核验失败)
     envStatus: envStatus,
     account: null, // { accountId, dataEpoch, status, consentVersion, revision, envId }
     preferences: Object.assign({}, storeLib.DEFAULT_ACCOUNT_PREFS),
@@ -105,7 +162,9 @@ AppStoreContainer.prototype._initState = function () {
     dayCache: {}, // dayKey -> { day, items, nextCursor }
     outbox: this.outbox.getSnapshot(),
     historyMasked: false,
-    deletion: null,
+    deletion: deletionReceipt,
+    pendingDeletion: pendingDeletion,
+    lastSyncAt: 0,
     lastError: null
   };
 };
@@ -150,6 +209,8 @@ AppStoreContainer.prototype.getState = function () {
     outbox: this.state.outbox,
     historyMasked: this.state.historyMasked,
     deletion: this.state.deletion ? Object.assign({}, this.state.deletion) : null,
+    pendingDeletion: this.state.pendingDeletion ? Object.assign({}, this.state.pendingDeletion) : null,
+    lastSyncAt: this.state.lastSyncAt || 0,
     lastError: this.state.lastError
   };
 };
@@ -231,7 +292,10 @@ AppStoreContainer.prototype._activateAccount = function (envId, data) {
     };
   }
   this.state.deletion = null;
+  this.state.pendingDeletion = null;
+  this.state.lastSyncAt = Date.now();
   this.state.lastError = null;
+  writeDeletionReceipt(this.adapter, null);
 
   writeSessionMeta(this.adapter, {
     hasConsented: true,
@@ -255,6 +319,7 @@ AppStoreContainer.prototype._applyCommittedSession = function (data, item) {
   if (this.state.account && typeof data.revision === "number") {
     this.state.account.revision = Math.max(this.state.account.revision || 0, data.revision);
   }
+  this.state.lastSyncAt = Date.now();
 
   // 更新内存月历缓存
   var monthKey = dayKey.slice(0, 7);
@@ -528,6 +593,7 @@ AppStoreContainer.prototype.loadMonth = function (monthKey, callOptions) {
       revision: res.data.revision || 0,
       daysByKey: daysByKey
     };
+    self.state.lastSyncAt = Date.now();
     self.emit();
     return res;
   });
@@ -564,6 +630,7 @@ AppStoreContainer.prototype.loadDay = function (dayKey, params, callOptions) {
       self.state.monthCache[monthKey] = { revision: 0, daysByKey: {} };
     }
     self.state.monthCache[monthKey].daysByKey[dayKey] = res.data.day;
+    self.state.lastSyncAt = Date.now();
     self.emit();
     return res;
   });
@@ -588,13 +655,27 @@ AppStoreContainer.prototype.updateCloudPreferences = function (patch, callOption
       return { ok: false, stale: true, error: { code: ERROR_CODES.STALE_EPOCH, message: "请求已过期" } };
     }
     if (res.ok) {
+      var prevGoal = self.state.preferences.dailyGoalGroups;
       self.state.preferences = Object.assign({}, self.state.preferences, res.data.preferences || {});
+      var todaySummary = self.state.summary && self.state.summary.today;
+      var todayHasRecords =
+        !!todaySummary &&
+        ((todaySummary.completedCount || 0) > 0 || (todaySummary.partialCount || 0) > 0);
+      // T08：当日尚未产生任何训练记录时，今日目标可即时更新；已有记录则冻结今日原目标，下一训练日生效
+      if (todaySummary && !todayHasRecords && typeof self.state.preferences.dailyGoalGroups === "number") {
+        todaySummary.goalGroups = self.state.preferences.dailyGoalGroups;
+      }
       if (self.state.account && typeof res.data.revision === "number") {
         self.state.account.revision = Math.max(self.state.account.revision || 0, res.data.revision);
       }
+      self.state.lastSyncAt = Date.now();
       self.state.lastError = null;
       self.emit();
-      return res;
+      return Object.assign({}, res, {
+        todayHasRecords: todayHasRecords,
+        goalChanged:
+          typeof payload.dailyGoalGroups === "number" && payload.dailyGoalGroups !== prevGoal
+      });
     }
     if (res.conflict && res.latestPreferences) {
       self.state.preferences = Object.assign({}, self.state.preferences, res.latestPreferences);
@@ -625,42 +706,160 @@ AppStoreContainer.prototype.exportCloudData = function (params, callOptions) {
 };
 
 AppStoreContainer.prototype.deleteAccount = function (params, callOptions) {
+  return this.requestAccountDeletion(params, callOptions);
+};
+
+// 撤回同意并删除云端记录（T11）：
+// 1. 确认后立即停止采集与重试；
+// 2. 在线成功时冻结并保存删除任务回执供轮询 deletion.status；
+// 3. 离线/网络失败时严禁宣告删除成功，保存待删除意向，待联网核验原身份后优先办理。
+AppStoreContainer.prototype.requestAccountDeletion = function (params, callOptions) {
   var self = this;
-  if (!this.isCloudRecordingEnabled()) {
+  var input = params || {};
+  var pending = this.state.pendingDeletion || readPendingDeletion(this.adapter);
+  var canDeleteActive = this.isCloudRecordingEnabled();
+
+  if (!canDeleteActive && !pending) {
     return Promise.resolve({
       ok: false,
       error: { code: ERROR_CODES.CONSENT_REQUIRED, message: "当前没有可删除的云端账号。" }
     });
   }
+
+  var targetAccountId = canDeleteActive ? this.state.account.accountId : pending.accountId;
+  var targetEpoch = canDeleteActive ? this.state.account.dataEpoch : pending.dataEpoch;
+  var targetEnvId = canDeleteActive ? this.state.account.envId : pending.envId;
+  var operationId = input.operationId || (pending && pending.operationId) || generateOperationId();
+  var pendingOutboxCount = this.outbox.getSnapshot().totalCount;
+
+  // 立即停止待提交队列的自动重试计时器
+  this.outbox.clearRetryTimer();
+
   var capturedGen = this.sessionGeneration;
-  var opts = Object.assign({}, callOptions || {}, { dataEpoch: this.state.account.dataEpoch });
-  return accountService.deleteAccount(params || {}, opts).then(function (res) {
-    if (capturedGen !== self.sessionGeneration) {
-      return { ok: false, stale: true, error: { code: ERROR_CODES.STALE_EPOCH, message: "请求已过期" } };
-    }
+  var opts = Object.assign({}, callOptions || {}, { dataEpoch: targetEpoch });
+  return accountService
+    .deleteAccount({ confirmed: input.confirmed === true, operationId: operationId }, opts)
+    .then(function (res) {
+      if (capturedGen !== self.sessionGeneration) {
+        return { ok: false, stale: true, error: { code: ERROR_CODES.STALE_EPOCH, message: "请求已过期" } };
+      }
+      if (res.ok) {
+        writePendingDeletion(self.adapter, null);
+        writeSessionMeta(self.adapter, null);
+        self.outbox.quarantineCurrentScope(ERROR_CODES.ACCOUNT_DELETING);
+        self.state.pendingDeletion = null;
+        self.state.deletion = Object.assign({}, res.data);
+        writeDeletionReceipt(self.adapter, self.state.deletion);
+        self.state.accountStatus = res.data && res.data.state === "completed" ? "idle" : "deleting";
+        self.state.lastError = null;
+        self.emit();
+        return res;
+      }
+
+      var code = res.error && res.error.code;
+      if (code === ERROR_CODES.TEMPORARY || code === ERROR_CODES.RATE_LIMITED) {
+        // 未联网/网络异常：严禁宣告删除成功！立即停止采集并持久化待删除意向，联网核验原身份后优先办理
+        var intent = {
+          operationId: operationId,
+          envId: targetEnvId,
+          accountId: targetAccountId,
+          dataEpoch: targetEpoch,
+          pendingOutboxCount: pendingOutboxCount,
+          createdAt: (pending && pending.createdAt) || Date.now()
+        };
+        writePendingDeletion(self.adapter, intent);
+        self.outbox.clearRetryTimer();
+        self.outbox.syncing = false;
+        self.outbox.quarantined = true;
+        self.outbox.emitChange();
+        var offlineErr = {
+          code: code,
+          message: "当前未联网或网络异常，云端尚未收到删除请求。已停止采集与重试并保存待删除意向，联网核验原身份后将优先办理。"
+        };
+        self._clearAccountMemoryViews("deletion_pending_offline", offlineErr);
+        self.state.pendingDeletion = intent;
+        self.emit();
+        return {
+          ok: false,
+          offlinePending: true,
+          pendingDeletion: intent,
+          requestId: res.requestId,
+          error: offlineErr
+        };
+      }
+
+      if (code === ERROR_CODES.ACCOUNT_DELETING) {
+        writePendingDeletion(self.adapter, null);
+        writeSessionMeta(self.adapter, null);
+        self.state.pendingDeletion = null;
+        self.outbox.quarantineCurrentScope(ERROR_CODES.ACCOUNT_DELETING);
+      } else {
+        self.state.lastError = res.error;
+        self.emit();
+      }
+      return res;
+    });
+};
+
+AppStoreContainer.prototype.checkDeletionStatus = function (params, callOptions) {
+  var self = this;
+  var input = params || this.state.deletion || readDeletionReceipt(this.adapter) || {};
+  return accountService.getDeletionStatus(input, callOptions).then(function (res) {
     if (res.ok) {
-      self.outbox.quarantineCurrentScope(ERROR_CODES.ACCOUNT_DELETING);
-      self.state.deletion = Object.assign({}, res.data);
-      writeSessionMeta(self.adapter, null);
+      self.state.deletion = Object.assign({}, self.state.deletion || {}, res.data);
+      writeDeletionReceipt(self.adapter, self.state.deletion);
+      if (res.data.state === "completed") {
+        self.state.accountStatus = "idle";
+        writeDeletionReceipt(self.adapter, null);
+      }
       self.emit();
     }
     return res;
   });
 };
 
-AppStoreContainer.prototype.checkDeletionStatus = function (params, callOptions) {
-  var self = this;
-  var input = params || this.state.deletion || {};
-  return accountService.getDeletionStatus(input, callOptions).then(function (res) {
-    if (res.ok) {
-      self.state.deletion = Object.assign({}, self.state.deletion || {}, res.data);
-      if (res.data.state === "completed") {
-        self.state.accountStatus = "idle";
-      }
-      self.emit();
-    }
-    return res;
-  });
+// T13：清理本机缓存——仅清理内存月历/日明细视图与临时导出文件，保留待提交项及云端数据。
+AppStoreContainer.prototype.clearLocalCache = function () {
+  this.state.monthCache = {};
+  this.state.dayCache = {};
+  this.emit();
+};
+
+// 显式丢弃当前作用域的全部待提交项（需二次确认后调用），不影响云端数据与设备偏好。
+AppStoreContainer.prototype.discardPendingOutbox = function () {
+  return this.outbox.discardAll();
+};
+
+// 独立重置本机设备偏好（theme/sound/haptics/dailyQuote），不影响云端账户与待提交项。
+AppStoreContainer.prototype.resetDevicePrefs = function () {
+  this.deviceStore.clearDevicePrefs();
+  this.state.devicePrefs = this.deviceStore.getDevicePrefs();
+  this.emit();
+  return Object.assign({}, this.state.devicePrefs);
+};
+
+AppStoreContainer.prototype.retryOutboxItem = function (sessionId, callOptions) {
+  if (!this.isCloudRecordingEnabled()) {
+    return Promise.resolve({
+      ok: false,
+      error: { code: ERROR_CODES.CONSENT_REQUIRED, message: "当前未处于有效云端会话状态。" }
+    });
+  }
+  return this.outbox.retryItem(sessionId, callOptions);
+};
+
+AppStoreContainer.prototype.discardOutboxItem = function (sessionId) {
+  return this.outbox.discardItem(sessionId);
+};
+
+AppStoreContainer.prototype.getMonthCache = function (monthKey) {
+  if (this.state.historyMasked) return null;
+  return this.state.monthCache[monthKey] || null;
+};
+
+AppStoreContainer.prototype.getDayCache = function (dayKey) {
+  if (this.state.historyMasked) return null;
+  return this.state.dayCache[dayKey] || null;
 };
 
 AppStoreContainer.prototype._handleReadError = function (errorObj) {
@@ -685,9 +884,70 @@ AppStoreContainer.prototype.setHistoryMasked = function (masked) {
   this.emit();
 };
 
-// onShow 时触发：仅在已有同意会话时重新核验身份并补交待提交队列；未开启用户绝不调云函数。
+// onShow 时触发：
+// 1. 若存在离线待删除意向，先调用 account.resume 核验原身份，身份一致则优先办理 account.delete；
+// 2. 否则仅在已有同意会话时重新核验身份并补交待提交队列；未开启用户绝不调云函数。
 AppStoreContainer.prototype.handleAppShow = function (callOptions) {
   var self = this;
+  var pendingDel = this.state.pendingDeletion || readPendingDeletion(this.adapter);
+  if (pendingDel) {
+    var env = cloudEnv.resolveCloudEnv(callOptions && callOptions.envOverride);
+    this.state.envStatus = env;
+    if (!env.ok) {
+      this.setHistoryMasked(false);
+      return Promise.resolve({ ok: false, error: env.error });
+    }
+    return accountService
+      .resumeAccount(
+        { offsetMin: core.getLocalOffsetMin(), lastDataEpoch: pendingDel.dataEpoch },
+        callOptions
+      )
+      .then(function (resumeRes) {
+        if (!resumeRes.ok) {
+          var code = resumeRes.error && resumeRes.error.code;
+          if (code === ERROR_CODES.CONSENT_REQUIRED) {
+            writePendingDeletion(self.adapter, null);
+            writeSessionMeta(self.adapter, null);
+            self.state.pendingDeletion = null;
+            self._clearAccountMemoryViews("idle", null);
+            self.emit();
+          } else if (code === ERROR_CODES.ACCOUNT_DELETING) {
+            writePendingDeletion(self.adapter, null);
+            writeSessionMeta(self.adapter, null);
+            self.state.pendingDeletion = null;
+            self.outbox.quarantineCurrentScope(ERROR_CODES.ACCOUNT_DELETING);
+          }
+          self.setHistoryMasked(false);
+          return resumeRes;
+        }
+
+        // 核验原身份与原代次是否一致，防止误删其他微信账号或新代次数据
+        var sameIdentity =
+          resumeRes.data &&
+          resumeRes.data.accountId === pendingDel.accountId &&
+          resumeRes.data.dataEpoch === pendingDel.dataEpoch;
+
+        if (!sameIdentity) {
+          writePendingDeletion(self.adapter, null);
+          self.state.pendingDeletion = null;
+          self._activateAccount(env.envId, resumeRes.data);
+          self.setHistoryMasked(false);
+          return Object.assign({}, resumeRes, { pendingDeletionCleared: true });
+        }
+
+        // 原身份核验通过，优先办理云端删除
+        return self
+          .requestAccountDeletion(
+            { confirmed: true, operationId: pendingDel.operationId },
+            callOptions
+          )
+          .then(function (delRes) {
+            self.setHistoryMasked(false);
+            return delRes;
+          });
+      });
+  }
+
   var shouldResume =
     this.state.accountStatus === "active" ||
     this.state.accountStatus === "auth_failed" ||
@@ -708,6 +968,11 @@ AppStoreContainer.prototype.handleAppShow = function (callOptions) {
 AppStoreContainer.prototype.clearSession = function () {
   this.outbox.switchScope(null, null, null);
   writeSessionMeta(this.adapter, null);
+  writePendingDeletion(this.adapter, null);
+  writeDeletionReceipt(this.adapter, null);
+  this.state.pendingDeletion = null;
+  this.state.deletion = null;
+  this.state.lastSyncAt = 0;
   this._clearAccountMemoryViews("idle", null);
   this.emit();
 };
@@ -911,6 +1176,8 @@ function getTodayProgress(store) {
 module.exports = {
   AppStoreContainer: AppStoreContainer,
   K_SESSION_META: K_SESSION_META,
+  K_PENDING_DELETION: K_PENDING_DELETION,
+  K_DELETION_RECEIPT: K_DELETION_RECEIPT,
   getContainer: getContainer,
   resetContainer: resetContainer,
   getStore: getStore,
@@ -923,13 +1190,21 @@ module.exports = {
   resumeAccount: function (params, opts) { return getContainer().resumeAccount(params, opts); },
   submitSession: function (payload, opts) { return getContainer().submitSession(payload, opts); },
   flushOutbox: function (opts) { return getContainer().flushOutbox(opts); },
+  retryOutboxItem: function (sid, opts) { return getContainer().retryOutboxItem(sid, opts); },
+  discardOutboxItem: function (sid) { return getContainer().discardOutboxItem(sid); },
   loadMonth: function (monthKey, opts) { return getContainer().loadMonth(monthKey, opts); },
   loadDay: function (dayKey, params, opts) { return getContainer().loadDay(dayKey, params, opts); },
+  getMonthCache: function (monthKey) { return getContainer().getMonthCache(monthKey); },
+  getDayCache: function (dayKey) { return getContainer().getDayCache(dayKey); },
   updateCloudPreferences: function (patch, opts) { return getContainer().updateCloudPreferences(patch, opts); },
   updateDevicePrefs: function (patch) { return getContainer().updateDevicePrefs(patch); },
+  resetDevicePrefs: function () { return getContainer().resetDevicePrefs(); },
   exportCloudData: function (params, opts) { return getContainer().exportCloudData(params, opts); },
   deleteAccount: function (params, opts) { return getContainer().deleteAccount(params, opts); },
+  requestAccountDeletion: function (params, opts) { return getContainer().requestAccountDeletion(params, opts); },
   checkDeletionStatus: function (params, opts) { return getContainer().checkDeletionStatus(params, opts); },
+  clearLocalCache: function () { return getContainer().clearLocalCache(); },
+  discardPendingOutbox: function () { return getContainer().discardPendingOutbox(); },
   setHistoryMasked: function (masked) { return getContainer().setHistoryMasked(masked); },
   handleAppShow: function (opts) { return getContainer().handleAppShow(opts); },
   clearSession: function () { return getContainer().clearSession(); }

@@ -1,0 +1,149 @@
+.consent-mask {
+  position: fixed;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1200;
+  background: rgba(0, 0, 0, 0.52);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.consent-panel {
+  width: 100%;
+  max-height: 86vh;
+  background: var(--card);
+  border-top-left-radius: 40rpx;
+  border-top-right-radius: 40rpx;
+  padding: 36rpx 40rpx calc(36rpx + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.consent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20rpx;
+}
+
+.consent-title {
+  font-size: 38rpx;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.consent-close {
+  width: 64rpx;
+  height: 64rpx;
+  line-height: 60rpx;
+  text-align: center;
+  font-size: 44rpx;
+  color: var(--text-3);
+}
+
+.consent-body {
+  max-height: 58vh;
+}
+
+.consent-lead {
+  font-size: 26rpx;
+  line-height: 1.6;
+  color: var(--text-2);
+  margin-bottom: 24rpx;
+}
+
+.consent-item {
+  padding: 18rpx 22rpx;
+  border-radius: 20rpx;
+  background: var(--paper-soft);
+  margin-bottom: 16rpx;
+}
+
+.consent-item-title {
+  font-size: 26rpx;
+  font-weight: 700;
+  color: var(--text);
+  margin-bottom: 6rpx;
+}
+
+.consent-item-desc {
+  font-size: 24rpx;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.consent-detail-ver {
+  font-size: 22rpx;
+  color: var(--text-3);
+  margin-bottom: 14rpx;
+}
+
+.consent-detail-link {
+  display: inline-block;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--accent);
+  padding: 12rpx 0 20rpx;
+}
+
+.consent-check-row {
+  display: flex;
+  align-items: flex-start;
+  padding: 18rpx 0;
+}
+
+.consent-box {
+  width: 38rpx;
+  height: 38rpx;
+  border-radius: 10rpx;
+  border: 3rpx solid var(--rule-strong);
+  margin-right: 16rpx;
+  margin-top: 4rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.consent-box.is-checked {
+  background: var(--accent-btn);
+  border-color: var(--accent-btn);
+}
+
+.consent-tick {
+  color: var(--on-accent-btn);
+  font-size: 24rpx;
+  font-weight: 700;
+}
+
+.consent-check-text {
+  font-size: 26rpx;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.consent-error {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: var(--danger);
+  line-height: 1.5;
+}
+
+.consent-actions {
+  display: flex;
+  gap: 20rpx;
+  margin-top: 24rpx;
+}
+
+.consent-act {
+  flex: 1;
+}
+
+.consent-act.is-disabled {
+  opacity: 0.45;
+}

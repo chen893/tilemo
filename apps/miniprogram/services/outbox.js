@@ -571,6 +571,18 @@ OutboxManager.prototype.discardItem = function (sessionId) {
   return true;
 };
 
+// 显式丢弃当前作用域全部待提交项（需二次确认后调用）。
+OutboxManager.prototype.discardAll = function () {
+  var count = this.items.length;
+  this.clearRetryTimer();
+  this.items = [];
+  if (this.scope) {
+    this.persist();
+  }
+  this.emitChange();
+  return count;
+};
+
 module.exports = {
   BACKOFF_DELAYS_MS: BACKOFF_DELAYS_MS,
   buildStorageKey: buildStorageKey,

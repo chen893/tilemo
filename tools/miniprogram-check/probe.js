@@ -120,6 +120,20 @@ cloudService.setTransport(({ envelope }) => {
       }
     });
   }
+  if (envelope.action === "history.month") {
+    return Promise.resolve({ ok: true, requestId: envelope.requestId, data: { revision: 1, days: [] } });
+  }
+  if (envelope.action === "history.day") {
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        day: { dayKey: envelope.data.dayKey, goalGroups: probeGoal, completedCount: 0, partialCount: 0, revision: 1 },
+        items: [],
+        nextCursor: null
+      }
+    });
+  }
   return Promise.resolve({ ok: true, requestId: envelope.requestId, data: {} });
 });
 
@@ -259,6 +273,7 @@ probe("清空后的重置范围", () => {
 
 // G. 记录页：翻到未来月、点空日
 probe("记录页未来月与空日", () => {
+  activateProbeAccount(3);
   let inst = null;
   pageCfg = null;
   delete require.cache[require.resolve(path.join(ROOT, "pages/history/history.js"))];

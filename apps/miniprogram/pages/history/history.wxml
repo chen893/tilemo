@@ -1,72 +1,148 @@
 <view class="page {{themeClass}}">
   <view class="screen">
-    <view class="stats">
-      <view class="stat">
-        <view class="stat-num">{{streakCurrent}}</view>
-        <view class="stat-label">连续天</view>
-      </view>
-      <view class="stat">
-        <view class="stat-num">{{totalDays}}</view>
-        <view class="stat-label">训练天</view>
-      </view>
-      <view class="stat">
-        <view class="stat-num">{{totalSessions}}</view>
-        <view class="stat-label">完成组数</view>
-      </view>
+    <!-- 隐私遮蔽态 -->
+    <view class="state-card" wx:if="{{viewState === 'masked'}}">
+      <view class="state-title">记录已暂时隐藏</view>
+      <view class="state-desc">正在核验身份，确认后恢复展示云端训练记录。</view>
     </view>
 
-    <view class="month-bar">
-      <view class="month-nav" bindtap="onPrevMonth">‹</view>
-      <view class="month-label">{{cursorLabel}}</view>
-      <view class="month-nav" bindtap="onNextMonth">›</view>
+    <!-- 加载中态 -->
+    <view class="state-card" wx:elif="{{viewState === 'loading'}}">
+      <view class="state-title">正在读取云端记录…</view>
+      <view class="state-desc">请稍候，正在同步月历汇总与历史统计。</view>
     </view>
 
-    <view class="dow-row">
-      <text class="dow" wx:for="{{dow}}" wx:key="*this">{{item}}</text>
+    <!-- 核验失败态 -->
+    <view class="state-card" wx:elif="{{viewState === 'error'}}">
+      <view class="state-title">暂时无法读取云端记录</view>
+      <view class="state-desc">{{errorText}}</view>
+      <view class="state-btn btn-ghost" bindtap="onRetryAccount">重新读取</view>
     </view>
 
-    <view class="grid">
-      <view class="cal-cell" wx:for="{{cells}}" wx:key="idx">
-        <view
-          wx:if="{{!item.empty}}"
-          class="cal-box {{item.isToday ? 'is-today' : ''}} {{item.selected ? 'is-sel' : ''}} {{item.isFuture ? 'is-future' : ''}} lv-{{item.level}}"
-          bindtap="onTapDay"
-          data-key="{{item.key}}"
-          data-future="{{item.isFuture}}"
-        >
-          <text class="cal-day">{{item.day}}</text>
-          <text class="cal-cnt" wx:if="{{item.cntLabel}}">{{item.cntLabel}}</text>
-          <view class="today-dot" wx:elif="{{item.isToday}}"></view>
+    <!-- 删除中态 -->
+    <view class="state-card" wx:elif="{{viewState === 'deleting'}}">
+      <view class="state-title">云端记录删除处理中</view>
+      <view class="state-desc">历史记录已冻结，请前往「设置」页查看删除进度。</view>
+    </view>
+
+    <!-- 未开启云端记录态 -->
+    <view class="state-card" wx:elif="{{viewState === 'idle'}}">
+      <view class="state-title">尚未开启云端记录</view>
+      <view class="state-desc">开启云端记录后，可按当前微信账号保存每日训练明细、查看月历热力图并跨设备恢复。</view>
+      <view class="state-btn btn-primary" bindtap="onOpenConsent">开启云端记录</view>
+    </view>
+
+    <!-- 已开启云端记录态 -->
+    <block wx:else>
+      <view class="stats">
+        <view class="stat">
+          <view class="stat-num">{{streakCurrent}}</view>
+          <view class="stat-label">连续天</view>
+        </view>
+        <view class="stat">
+          <view class="stat-num">{{totalDays}}</view>
+          <view class="stat-label">训练天</view>
+        </view>
+        <view class="stat">
+          <view class="stat-num">{{totalSessions}}</view>
+          <view class="stat-label">完成组数</view>
         </view>
       </view>
-    </view>
 
-    <view class="detail" wx:if="{{detail}}">
-      <view class="detail-head">
-        <text class="detail-date">{{detail.label}}</text>
-        <text class="detail-count">{{detail.summaryText}}</text>
-      </view>
-
-      <block wx:if="{{detail.sessions.length > 0}}">
-        <view class="session" wx:for="{{detail.sessions}}" wx:key="idx">
-          <view class="session-main">
-            <view class="session-title">{{item.planName}} · {{item.reps}} 次</view>
-            <view class="session-sub">{{item.subText}}</view>
+      <!-- 本机待提交单列区（绝不重复计入云端统计） -->
+      <view class="pending-card" wx:if="{{pendingItems.length > 0}}">
+        <view class="pending-head">
+          <text class="pending-title">本机待提交（{{pendingItems.length}} 条 · 未计入云端统计）</text>
+          <text class="pending-link" bindtap="onRetryOutbox">{{outboxSyncing ? '同步中…' : '全部重试'}}</text>
+        </view>
+        <view class="pending-item" wx:for="{{pendingItems}}" wx:key="sessionId">
+          <view class="pending-main">
+            <view class="pending-name">{{item.planName}} · {{item.reps}} 次（{{item.finished ? '完整' : '部分'}}）</view>
+            <view class="pending-sub">{{item.dayKey}} {{item.clock}} · {{item.statusLabel}}</view>
+            <view class="pending-err" wx:if="{{item.errorMessage}}">{{item.errorMessage}}</view>
           </view>
-          <text class="session-state {{item.finished ? 'is-done' : ''}}">{{item.finished ? '完成' : '部分'}}</text>
+          <view class="pending-retry" bindtap="onRetryPendingItem" data-sid="{{item.sessionId}}">重试</view>
         </view>
-      </block>
+      </view>
 
-      <block wx:else>
-        <view class="empty-row" wx:if="{{showGoTrain}}">
-          <text class="empty-text is-inline">今天还没留下足迹。</text>
-          <view class="go-btn" bindtap="onGoTrain">去训练 →</view>
+      <view class="month-bar">
+        <view class="month-nav" bindtap="onPrevMonth">‹</view>
+        <view class="month-label">{{cursorLabel}}</view>
+        <view class="month-nav" bindtap="onNextMonth">›</view>
+      </view>
+
+      <view class="inline-banner" wx:if="{{monthError}}">
+        <text class="inline-banner-text">{{monthError}}</text>
+        <text class="inline-banner-link" bindtap="onRetryMonth">重试</text>
+      </view>
+
+      <view class="dow-row">
+        <text class="dow" wx:for="{{dow}}" wx:key="*this">{{item}}</text>
+      </view>
+
+      <view class="grid">
+        <view class="cal-cell" wx:for="{{cells}}" wx:key="idx">
+          <view
+            wx:if="{{!item.empty}}"
+            class="cal-box {{item.isToday ? 'is-today' : ''}} {{item.selected ? 'is-sel' : ''}} {{item.isFuture ? 'is-future' : ''}} lv-{{item.level}}"
+            bindtap="onTapDay"
+            data-key="{{item.key}}"
+            data-future="{{item.isFuture}}"
+          >
+            <text class="cal-day">{{item.day}}</text>
+            <text class="cal-cnt" wx:if="{{item.cntLabel}}">{{item.cntLabel}}</text>
+            <view class="today-dot" wx:elif="{{item.isToday}}"></view>
+          </view>
         </view>
-        <text class="empty-text" wx:else>这一天没有记录。安静的一天。</text>
-      </block>
-    </view>
+      </view>
+
+      <view class="detail" wx:if="{{detail}}">
+        <view class="detail-head">
+          <text class="detail-date">{{detail.label}}</text>
+          <text class="detail-count">{{detail.summaryText}}</text>
+        </view>
+
+        <view class="inline-banner" wx:if="{{dayError}}">
+          <text class="inline-banner-text">{{dayError}}</text>
+          <text class="inline-banner-link" bindtap="onRetryDay">重试</text>
+        </view>
+
+        <block wx:if="{{detail.completedSessions.length > 0 || detail.partialSessions.length > 0}}">
+          <view class="group-subhead" wx:if="{{detail.completedSessions.length > 0}}">完整训练（{{detail.completedSessions.length}}）</view>
+          <view class="session" wx:for="{{detail.completedSessions}}" wx:key="idx">
+            <view class="session-main">
+              <view class="session-title">{{item.planName}} · {{item.reps}} 次</view>
+              <view class="session-sub">{{item.subText}}</view>
+            </view>
+            <text class="session-state is-done">完成</text>
+          </view>
+
+          <view class="group-subhead" wx:if="{{detail.partialSessions.length > 0}}">部分训练（{{detail.partialSessions.length}} · 不计入达标）</view>
+          <view class="session" wx:for="{{detail.partialSessions}}" wx:key="idx">
+            <view class="session-main">
+              <view class="session-title">{{item.planName}} · {{item.reps}} 次</view>
+              <view class="session-sub">{{item.subText}}</view>
+            </view>
+            <text class="session-state">练过</text>
+          </view>
+
+          <view class="load-more" wx:if="{{dayHasMore}}" bindtap="onLoadMoreDay">
+            {{dayLoading ? '加载中…' : '加载更多记录'}}
+          </view>
+        </block>
+
+        <block wx:else>
+          <view class="empty-row" wx:if="{{showGoTrain}}">
+            <text class="empty-text is-inline">今天还没留下足迹。</text>
+            <view class="go-btn" bindtap="onGoTrain">去训练 →</view>
+          </view>
+          <text class="empty-text" wx:else>这一天没有记录。安静的一天。</text>
+        </block>
+      </view>
+    </block>
   </view>
 
   <player id="player" bind:close="onPlayerClose" />
   <share-card id="shareCard" />
+  <consent-modal id="consentModal" bind:opened="onConsentOpened" />
 </view>

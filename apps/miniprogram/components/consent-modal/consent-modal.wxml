@@ -1,0 +1,50 @@
+<view class="consent-mask" wx:if="{{visible}}" catchtap="onDefer">
+  <view class="consent-panel" catchtap="noop">
+    <view class="consent-head">
+      <text class="consent-title">开启云端记录</text>
+      <view class="consent-close" bindtap="onDefer">×</view>
+    </view>
+
+    <scroll-view scroll-y class="consent-body">
+      <view class="consent-lead">
+        开启后将按当前微信账号在云端保存并恢复你的训练记录；暂不开启仍可直接体验节拍训练（不落库、不建账户）。
+      </view>
+
+      <view class="consent-list" wx:if="{{!showDetail}}">
+        <view class="consent-item" wx:for="{{summaryItems}}" wx:key="title">
+          <view class="consent-item-title">{{item.title}}</view>
+          <view class="consent-item-desc">{{item.desc}}</view>
+        </view>
+      </view>
+
+      <view class="consent-detail" wx:else>
+        <view class="consent-detail-ver">协议版本：{{consentVersion}}</view>
+        <view class="consent-item" wx:for="{{guideSections}}" wx:key="heading">
+          <view class="consent-item-title">{{item.heading}}</view>
+          <view class="consent-item-desc">{{item.body}}</view>
+        </view>
+      </view>
+
+      <view class="consent-detail-link" bindtap="onToggleDetail">
+        {{showDetail ? '返回要点摘要' : '查看详细说明'}}
+      </view>
+
+      <view class="consent-check-row" bindtap="onToggleAgree">
+        <view class="consent-box {{agreed ? 'is-checked' : ''}}">
+          <text class="consent-tick" wx:if="{{agreed}}">✓</text>
+        </view>
+        <text class="consent-check-text">我已阅读并单独同意按当前微信账号同步上述训练记录与偏好</text>
+      </view>
+
+      <view class="consent-error" wx:if="{{errorText}}">{{errorText}}</view>
+    </scroll-view>
+
+    <view class="consent-actions">
+      <view class="btn-ghost consent-act" bindtap="onDefer">暂不开启</view>
+      <view
+        class="btn-primary consent-act {{(!agreed || submitting) ? 'is-disabled' : ''}}"
+        bindtap="onConfirm"
+      >{{submitting ? '开启中…' : '开启云端记录'}}</view>
+    </view>
+  </view>
+</view>

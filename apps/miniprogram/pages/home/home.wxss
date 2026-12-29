@@ -196,3 +196,67 @@
   color: var(--accent);
   font-weight: 600;
 }
+
+.state-card {
+  margin-top: 32rpx;
+  padding: 36rpx;
+  border-radius: 32rpx;
+  border: 2rpx solid var(--rule);
+  background: var(--paper-soft);
+}
+
+.state-card.is-warn {
+  border-color: var(--accent-soft);
+}
+
+.state-title {
+  font-size: 32rpx;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.state-desc {
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.state-actions {
+  margin-top: 24rpx;
+}
+
+.state-btn {
+  height: 80rpx;
+  font-size: 28rpx;
+}
+
+.empty-hint {
+  margin-top: 20rpx;
+  font-size: 26rpx;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.sync-banner {
+  margin-top: 24rpx;
+  padding: 20rpx 26rpx;
+  border-radius: 22rpx;
+  background: var(--paper-soft);
+  border: 2rpx solid var(--rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sync-banner-text {
+  font-size: 24rpx;
+  color: var(--text-2);
+}
+
+.sync-banner-link {
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--accent);
+  margin-left: 16rpx;
+}
