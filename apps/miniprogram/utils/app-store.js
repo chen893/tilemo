@@ -839,13 +839,57 @@ AppStoreContainer.prototype.resetDevicePrefs = function () {
 };
 
 AppStoreContainer.prototype.retryOutboxItem = function (sessionId, callOptions) {
+  var self = this;
   if (!this.isCloudRecordingEnabled()) {
     return Promise.resolve({
       ok: false,
       error: { code: ERROR_CODES.CONSENT_REQUIRED, message: "当前未处于有效云端会话状态。" }
     });
   }
-  return this.outbox.retryItem(sessionId, callOptions);
+  var prevStreak = (this.state.summary.streak && this.state.summary.streak.current) || 0;
+  var capturedGen = this.sessionGeneration;
+  var existingIdx = this.outbox.findIndexBySessionId(sessionId);
+  var existingItem = existingIdx !== -1 ? this.outbox.items[existingIdx] : null;
+  var isFinished = !!(existingItem && existingItem.finished);
+
+  return this.outbox.retryItem(sessionId, callOptions).then(function (res) {
+    if (capturedGen !== self.sessionGeneration) {
+      return {
+        ok: false,
+        stale: true,
+        error: { code: ERROR_CODES.STALE_EPOCH, message: "账号状态已切换，忽略过期回执。" }
+      };
+    }
+    if (res && res.ok && res.data) {
+      var day = res.data.day;
+      var nextStreak = (self.state.summary.streak && self.state.summary.streak.current) || 0;
+      if (
+        day &&
+        day.dayKey === core.todayKey() &&
+        day.completedCount >= (day.goalGroups || 1) &&
+        nextStreak === 0
+      ) {
+        nextStreak = 1;
+        self.state.summary.streak.current = nextStreak;
+        self.state.summary.streak.longest = Math.max(self.state.summary.streak.longest || 0, nextStreak);
+        self.emit();
+      }
+      var milestone =
+        isFinished && !res.data.duplicate
+          ? core.detectStreakMilestone(prevStreak, nextStreak)
+          : null;
+      return Object.assign({}, res, {
+        state: "saved_cloud",
+        duplicate: !!res.data.duplicate,
+        day: day,
+        revision: res.data.revision,
+        prevStreak: prevStreak,
+        nextStreak: nextStreak,
+        milestone: milestone
+      });
+    }
+    return res;
+  });
 };
 
 AppStoreContainer.prototype.discardOutboxItem = function (sessionId) {
@@ -876,9 +920,12 @@ AppStoreContainer.prototype._handleReadError = function (errorObj) {
   }
 };
 
-// onHide 时标记遮蔽历史内容，避免后台截屏或切回前暴露隐私记录。
+// onHide 时标记遮蔽历史内容，避免后台截屏或切回前暴露隐私记录；同时停止前台退避重试计时器。
 AppStoreContainer.prototype.setHistoryMasked = function (masked) {
   var next = !!masked;
+  if (next) {
+    this.outbox.clearRetryTimer();
+  }
   if (this.state.historyMasked === next) return;
   this.state.historyMasked = next;
   this.emit();

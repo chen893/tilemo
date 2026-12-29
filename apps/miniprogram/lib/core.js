@@ -128,54 +128,6 @@ function levelOfDay(day) {
   return heatLevel({ length: done }, day.goalGroups);
 }
 
-function recomputeStreak(store) {
-  var today = new Date();
-  var cursor = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  var streak = 0;
-
-  if (!dayMeetsGoal(store.getDay(ymd(cursor)))) {
-    cursor.setDate(cursor.getDate() - 1);
-  }
-
-  while (true) {
-    var entry = store.getDay(ymd(cursor));
-    if (dayMeetsGoal(entry)) {
-      streak++;
-      cursor.setDate(cursor.getDate() - 1);
-    } else {
-      break;
-    }
-    if (streak > 3650) break;
-  }
-
-  var s = store.getStreak();
-  s.current = streak;
-  s.longest = Math.max(s.longest || 0, streak);
-  s.lastCheckedDate = todayKey();
-  store.setStreak(s);
-  return s;
-}
-
-function recordSession(store, plan, completedReps, durationSec, finished) {
-  var k = todayKey();
-  var existing = store.getDay(k);
-  var day = existing || {
-    date: k,
-    goalGroups: store.getSettings().dailyGoalGroups,
-    sessions: [],
-    manualOverride: false
-  };
-  day.sessions.push({
-    ts: Date.now(),
-    planId: plan.id,
-    completedReps: completedReps,
-    durationSec: Math.round(durationSec),
-    finished: finished
-  });
-  store.setDay(k, day);
-  recomputeStreak(store);
-}
-
 function aggregateStats(store) {
   if (store && typeof store.getSummary === "function") {
     var summary = store.getSummary();
@@ -523,8 +475,6 @@ module.exports = {
   dayMeetsGoal: dayMeetsGoal,
   heatLevel: heatLevel,
   levelOfDay: levelOfDay,
-  recomputeStreak: recomputeStreak,
-  recordSession: recordSession,
   aggregateStats: aggregateStats,
   STREAK_MILESTONES: STREAK_MILESTONES,
   REVIEW_HEADLINES: REVIEW_HEADLINES,
