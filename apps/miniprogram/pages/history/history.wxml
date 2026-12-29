@@ -53,7 +53,7 @@
       <view class="pending-card" wx:if="{{pendingItems.length > 0}}">
         <view class="pending-head">
           <text class="pending-title">本机待提交（{{pendingItems.length}} 条 · 未计入云端统计）</text>
-          <text class="pending-link" bindtap="onRetryOutbox">{{outboxSyncing ? '同步中…' : '全部重试'}}</text>
+          <view class="pending-link tap-inline" bindtap="onRetryOutbox">{{outboxSyncing ? '同步中…' : '全部重试'}}</view>
         </view>
         <view class="pending-item" wx:for="{{pendingItems}}" wx:key="sessionId">
           <view class="pending-main">
@@ -61,19 +61,19 @@
             <view class="pending-sub">{{item.dayKey}} {{item.clock}} · {{item.statusLabel}}</view>
             <view class="pending-err" wx:if="{{item.errorMessage}}">{{item.errorMessage}}</view>
           </view>
-          <view class="pending-retry" bindtap="onRetryPendingItem" data-sid="{{item.sessionId}}">重试</view>
+          <view class="pending-retry tap-inline" bindtap="onRetryPendingItem" data-sid="{{item.sessionId}}">重试</view>
         </view>
       </view>
 
       <view class="month-bar">
-        <view class="month-nav" bindtap="onPrevMonth">‹</view>
+        <view class="month-nav tap-icon" bindtap="onPrevMonth">‹</view>
         <view class="month-label">{{cursorLabel}}</view>
-        <view class="month-nav" bindtap="onNextMonth">›</view>
+        <view class="month-nav tap-icon" bindtap="onNextMonth">›</view>
       </view>
 
       <view class="inline-banner" wx:if="{{monthError}}">
         <text class="inline-banner-text">{{monthError}}</text>
-        <text class="inline-banner-link" bindtap="onRetryMonth">重试</text>
+        <view class="inline-banner-link tap-inline" bindtap="onRetryMonth">重试</view>
       </view>
 
       <view class="dow-row">
@@ -104,7 +104,7 @@
 
         <view class="inline-banner" wx:if="{{dayError}}">
           <text class="inline-banner-text">{{dayError}}</text>
-          <text class="inline-banner-link" bindtap="onRetryDay">重试</text>
+          <view class="inline-banner-link tap-inline" bindtap="onRetryDay">重试</view>
         </view>
 
         <block wx:if="{{detail.completedSessions.length > 0 || detail.partialSessions.length > 0}}">
@@ -126,7 +126,7 @@
             <text class="session-state">练过</text>
           </view>
 
-          <view class="load-more" wx:if="{{dayHasMore}}" bindtap="onLoadMoreDay">
+          <view class="load-more tap-inline" wx:if="{{dayHasMore}}" bindtap="onLoadMoreDay">
             {{dayLoading ? '加载中…' : '加载更多记录'}}
           </view>
         </block>

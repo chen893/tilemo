@@ -7,9 +7,9 @@
           <view class="row-title">{{accountStatusLabel}}</view>
           <view class="row-sub">待提交：{{outboxCount}} 条 · 最近同步：{{lastSyncLabel}}</view>
         </view>
-        <view class="row-action accent" wx:if="{{accountStatus === 'idle'}}" bindtap="onOpenConsent">开启</view>
+        <view class="row-action accent tap-inline" wx:if="{{accountStatus === 'idle'}}" bindtap="onOpenConsent">开启</view>
         <view
-          class="row-action accent"
+          class="row-action accent tap-inline"
           wx:elif="{{outboxCount > 0 || accountStatus === 'auth_failed' || accountStatus === 'deletion_pending_offline'}}"
           bindtap="onRetrySync"
         >{{outboxSyncing ? '同步中…' : '重试'}}</view>
@@ -37,8 +37,8 @@
           云端最新值：每日 {{prefConflict.latestGoal}} 组 · 默认方案「{{prefConflict.latestPlanName}}」。请核对后选择：
         </view>
         <view class="conflict-actions">
-          <view class="conflict-btn is-primary" bindtap="onResolveConflictRetry">按我的修改重新提交</view>
-          <view class="conflict-btn" bindtap="onResolveConflictKeepCloud">保留云端最新值</view>
+          <view class="conflict-btn tap-inline is-primary" bindtap="onResolveConflictRetry">按我的修改重新提交</view>
+          <view class="conflict-btn tap-inline" bindtap="onResolveConflictKeepCloud">保留云端最新值</view>
         </view>
       </view>
     </view>
@@ -140,7 +140,7 @@
       <view class="deletion-box" wx:if="{{deletionNotice || deletion || pendingDeletion}}">
         <view class="deletion-text">{{deletionNotice}}</view>
         <view
-          class="deletion-link"
+          class="deletion-link tap-inline"
           wx:if="{{deletion && deletion.jobId}}"
           bindtap="onCheckDeletionStatus"
         >查询删除进度（{{deletionStateLabel}}）</view>

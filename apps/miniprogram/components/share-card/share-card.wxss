@@ -40,15 +40,12 @@
 }
 
 .head-close {
-  width: 64rpx;
-  height: 64rpx;
-  line-height: 58rpx;
-  text-align: center;
-  font-size: 36rpx;
+  width: 88rpx;
+  height: 88rpx;
+  font-size: 40rpx;
   color: var(--text-2);
   border: 2rpx solid var(--rule-strong);
   border-radius: 50%;
-  box-sizing: border-box;
 }
 
 .preview {

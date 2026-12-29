@@ -2,7 +2,7 @@
   <view class="panel" catchtap="noop">
     <view class="head">
       <text class="head-title">{{title}}</text>
-      <view class="head-close" bindtap="onTapClose">×</view>
+      <view class="head-close tap-icon" bindtap="onTapClose">×</view>
     </view>
 
     <scroll-view scroll-y class="preview">

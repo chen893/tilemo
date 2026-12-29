@@ -73,7 +73,7 @@
 
       <view class="sync-banner" wx:if="{{pendingOutboxCount > 0}}">
         <text class="sync-banner-text">有 {{pendingOutboxCount}} 条训练待提交，联网后自动补交</text>
-        <text class="sync-banner-link" bindtap="onRetryOutbox">{{outboxSyncing ? '同步中…' : '立即重试'}}</text>
+        <view class="sync-banner-link tap-inline" bindtap="onRetryOutbox">{{outboxSyncing ? '同步中…' : '立即重试'}}</view>
       </view>
 
       <view class="streak-card" wx:if="{{streakCurrent > 0}}">
@@ -98,7 +98,7 @@
 
     <view class="btn-primary {{viewState === 'active' && isDone ? 'is-soft' : ''}} cta" bindtap="onStart">{{ctaText}}</view>
 
-    <view class="plan-subtle" wx:if="{{planName}}" bindtap="onSwitchPlan">
+    <view class="plan-subtle tap-inline" wx:if="{{planName}}" bindtap="onSwitchPlan">
       {{planName}} · {{planDuration}} · <text class="plan-subtle-link">切换 ›</text>
     </view>
   </view>

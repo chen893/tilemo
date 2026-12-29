@@ -44,7 +44,7 @@
   padding: 8rpx 22rpx;
   border-radius: 40rpx;
   background: var(--relax-soft);
-  color: var(--relax);
+  color: var(--relax-text);
   font-size: 24rpx;
   font-weight: 700;
 }
@@ -172,7 +172,7 @@
 }
 
 .week-label.is-today {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
 }
 
@@ -181,11 +181,12 @@
 }
 
 .plan-subtle {
-  margin-top: 24rpx;
+  display: flex;
+  width: 100%;
+  margin-top: 12rpx;
   text-align: center;
   font-size: 26rpx;
   color: var(--text-3);
-  padding: 12rpx 0;
 }
 
 .plan-subtle:active {
@@ -193,8 +194,9 @@
 }
 
 .plan-subtle-link {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
+  margin-left: 8rpx;
 }
 
 .state-card {
@@ -257,6 +259,7 @@
 .sync-banner-link {
   font-size: 24rpx;
   font-weight: 700;
-  color: var(--accent);
-  margin-left: 16rpx;
+  color: var(--accent-text);
+  margin: -20rpx -16rpx -20rpx 0;
+  flex-shrink: 0;
 }

@@ -115,7 +115,7 @@
 }
 
 .row-action.danger {
-  color: var(--danger);
+  color: var(--danger-text);
   font-weight: 700;
 }
 
@@ -131,21 +131,24 @@
 }
 
 .row-action.accent {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 700;
+  min-width: 88rpx;
+  margin-right: -16rpx;
+  flex-shrink: 0;
 }
 
 .inline-notice {
   padding: 0 0 20rpx;
   font-size: 24rpx;
-  color: var(--relax);
+  color: var(--relax-text);
   line-height: 1.5;
 }
 
 .inline-error {
   padding: 0 0 20rpx;
   font-size: 24rpx;
-  color: var(--danger);
+  color: var(--danger-text);
   line-height: 1.5;
 }
 
@@ -179,8 +182,8 @@
 .conflict-btn {
   flex: 1;
   text-align: center;
-  padding: 14rpx 12rpx;
-  border-radius: 28rpx;
+  padding: 12rpx 16rpx;
+  border-radius: 44rpx;
   border: 2rpx solid var(--rule-strong);
   font-size: 24rpx;
   font-weight: 600;
@@ -208,10 +211,11 @@
 }
 
 .deletion-link {
-  margin-top: 14rpx;
+  justify-content: flex-start;
+  margin: 0 -16rpx -16rpx;
   font-size: 26rpx;
   font-weight: 700;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .privacy-body {
