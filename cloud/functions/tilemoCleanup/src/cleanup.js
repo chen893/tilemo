@@ -261,9 +261,24 @@ async function processSingleDeletionJob(db, job, options) {
   }
 }
 
+const MIN_GOAL_GROUPS = 1;
+const MAX_GOAL_GROUPS = 8;
 const DEFAULT_GOAL_GROUPS = 3;
 const DEFAULT_REBUILD_TX_CHUNK_SIZE = 20;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidGoalGroups(value) {
+  return Number.isInteger(value) && value >= MIN_GOAL_GROUPS && value <= MAX_GOAL_GROUPS;
+}
+
+function isValidStatRevision(revision, expectedRevision) {
+  return (
+    typeof revision === "number" &&
+    Number.isInteger(revision) &&
+    revision >= 0 &&
+    revision <= expectedRevision
+  );
+}
 
 function createOpsError(code, message) {
   const err = new Error(message);
@@ -328,20 +343,13 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize, txC
   const expectedRevision = account.revision;
   const pref = await db.getDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
   const fallbackGoalGroups =
-    pref && Number.isInteger(pref.dailyGoalGroups) && pref.dailyGoalGroups >= 1 && pref.dailyGoalGroups <= 8
-      ? pref.dailyGoalGroups
-      : DEFAULT_GOAL_GROUPS;
+    pref && isValidGoalGroups(pref.dailyGoalGroups) ? pref.dailyGoalGroups : DEFAULT_GOAL_GROUPS;
 
   const filter = dayKey ? { userId, dataEpoch, dayKey } : { userId, dataEpoch };
   const [sessions, existingStats] = await Promise.all([
     queryAllByFilter(db, COLLECTIONS.SESSIONS, filter, batchSize),
     queryAllByFilter(db, COLLECTIONS.DAILY_STATS, filter, batchSize)
   ]);
-
-  const existingByDay = new Map();
-  for (const stat of existingStats) {
-    existingByDay.set(stat.dayKey, stat);
-  }
 
   // 按 sessions 明细聚合每日完成数与部分训练数
   const aggregated = new Map();
@@ -359,13 +367,35 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize, txC
     }
   }
 
-  const orphanDayKeys = [];
+  // 仅当文档 _id 等于规范每日摘要 ID 时才视为当日规范记录；其余非规范或无会话文档纳入孤立清理
+  const canonicalByDay = new Map();
+  const nonCanonicalByDay = new Map();
+  const orphanDocIdSet = new Set();
   for (const stat of existingStats) {
-    if (!aggregated.has(stat.dayKey)) {
-      orphanDayKeys.push(stat.dayKey);
+    if (!stat) continue;
+    const canonicalDocId = stat.dayKey ? `day:${userId}:${dataEpoch}:${stat.dayKey}` : null;
+    const isCanonical = Boolean(canonicalDocId && stat._id === canonicalDocId);
+    if (isCanonical) {
+      if (aggregated.has(stat.dayKey)) {
+        canonicalByDay.set(stat.dayKey, stat);
+      } else {
+        orphanDocIdSet.add(stat._id);
+      }
+    } else {
+      if (
+        stat.dayKey &&
+        aggregated.has(stat.dayKey) &&
+        !nonCanonicalByDay.has(stat.dayKey) &&
+        isValidGoalGroups(stat.goalGroups)
+      ) {
+        nonCanonicalByDay.set(stat.dayKey, stat);
+      }
+      if (stat._id !== undefined && stat._id !== null) {
+        orphanDocIdSet.add(stat._id);
+      }
     }
   }
-  orphanDayKeys.sort();
+  const orphanDocIds = Array.from(orphanDocIdSet).sort();
 
   const sortedDayKeys = Array.from(aggregated.keys()).sort();
   const rebuiltDays = [];
@@ -374,23 +404,26 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize, txC
   for (const dk of sortedDayKeys) {
     const counts = aggregated.get(dk);
     const dayDocId = `day:${userId}:${dataEpoch}:${dk}`;
-    const existingDay = existingByDay.get(dk);
+    const canonicalDay = canonicalByDay.get(dk);
+    const goalSource =
+      canonicalDay && isValidGoalGroups(canonicalDay.goalGroups)
+        ? canonicalDay
+        : !canonicalDay
+          ? nonCanonicalByDay.get(dk)
+          : null;
     const preservedGoalGroups =
-      existingDay && Number.isInteger(existingDay.goalGroups) && existingDay.goalGroups >= 1
-        ? existingDay.goalGroups
+      goalSource && isValidGoalGroups(goalSource.goalGroups)
+        ? goalSource.goalGroups
         : fallbackGoalGroups;
 
     const isDirty =
-      !existingDay ||
-      existingDay.goalGroups !== preservedGoalGroups ||
-      existingDay.completedCount !== counts.completedCount ||
-      existingDay.partialCount !== counts.partialCount;
+      !canonicalDay ||
+      canonicalDay.goalGroups !== preservedGoalGroups ||
+      canonicalDay.completedCount !== counts.completedCount ||
+      canonicalDay.partialCount !== counts.partialCount ||
+      !isValidStatRevision(canonicalDay.revision, expectedRevision);
 
-    const effectiveRevision = isDirty
-      ? expectedRevision
-      : existingDay.revision !== undefined
-        ? existingDay.revision
-        : expectedRevision;
+    const effectiveRevision = isDirty ? expectedRevision : canonicalDay.revision;
 
     if (isDirty) {
       mutations.push({
@@ -417,10 +450,10 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize, txC
     });
   }
 
-  for (const orphanDk of orphanDayKeys) {
+  for (const orphanDocId of orphanDocIds) {
     mutations.push({
       type: "delete",
-      docId: `day:${userId}:${dataEpoch}:${orphanDk}`
+      docId: orphanDocId
     });
   }
 
@@ -467,7 +500,7 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize, txC
     dataEpoch,
     checkedRevision: expectedRevision,
     rebuiltCount: rebuiltDays.length,
-    removedOrphanCount: orphanDayKeys.length,
+    removedOrphanCount: orphanDocIds.length,
     days: rebuiltDays
   };
 }
