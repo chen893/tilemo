@@ -2,7 +2,10 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const Module = require("node:module");
+const path = require("node:path");
 const { createTestEnv, makeWxContext, OTHER_APP_ID } = require("./helpers");
+const { MemoryDb } = require("../functions/tilemoApi/src/repository/memory-db");
 
 test("T09：伪造身份/越权字段、非白名单 AppID、缺失身份、HTTP 来源全部拒绝", async () => {
   const env = createTestEnv({ initialNowMs: Date.UTC(2026, 11, 29, 4, 0, 0) });
@@ -279,4 +282,350 @@ test("T09：跨账号重放分页游标、导出游标与删除回执凭证全�
   for (const entry of env.logs) {
     assert.deepEqual(Object.keys(entry).sort(), ["action", "durationMs", "errorCode", "ok", "requestId"]);
   }
+});
+
+function createMockCloudSdk(memoryDb, getWxContextFn) {
+  const makeCollection = (name) => ({
+    doc(id) {
+      return {
+        async get() {
+          const data = await memoryDb.getDoc(name, id);
+          if (!data) {
+            throw new Error(`document ${id} does not exist`);
+          }
+          return { data };
+        },
+        async set({ data }) {
+          await memoryDb.setDoc(name, id, data);
+          return { stats: { updated: 1 } };
+        },
+        async remove() {
+          await memoryDb.deleteDoc(name, id);
+          return { stats: { removed: 1 } };
+        }
+      };
+    },
+    where(filter) {
+      const opts = { where: filter, orderBy: [], skip: 0, limit: 0 };
+      const builder = {
+        orderBy(field, dir) {
+          opts.orderBy.push([field, dir]);
+          return builder;
+        },
+        skip(n) {
+          opts.skip = n;
+          return builder;
+        },
+        limit(n) {
+          opts.limit = n;
+          return builder;
+        },
+        async get() {
+          const docs = await memoryDb.query(name, opts);
+          return { data: docs };
+        }
+      };
+      return builder;
+    }
+  });
+
+  const db = {
+    command: {
+      in: (vals) => ({ $in: vals }),
+      lte: (val) => ({ $lte: val }),
+      and: (parts) => Object.assign({}, ...parts)
+    },
+    collection: makeCollection,
+    async startTransaction() {
+      return {
+        collection: makeCollection,
+        async commit() {},
+        async rollback() {}
+      };
+    }
+  };
+
+  return {
+    DYNAMIC_CURRENT_ENV: "syn_test_env",
+    init() {},
+    getWXContext: () => getWxContextFn(),
+    database: () => db
+  };
+}
+
+async function withMockedCleanupEntry(memoryDb, getWxContextFn, fn) {
+  const cleanupIndexPath = path.resolve(__dirname, "../functions/tilemoCleanup/index.js");
+  const mockSdk = createMockCloudSdk(memoryDb, getWxContextFn);
+  const originalLoad = Module._load;
+  delete require.cache[cleanupIndexPath];
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === "wx-server-sdk") {
+      return mockSdk;
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const cleanupEntry = require(cleanupIndexPath);
+    return await fn(cleanupEntry);
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[cleanupIndexPath];
+  }
+}
+
+test("T09：tilemoCleanup exports.main 拒绝伪造 Timer/TriggerName、wx_http/空/未知来源与短密钥，且禁止 timer 执行管理操作", async () => {
+  const db = new MemoryDb();
+  const userId = "inert-test-user-0000";
+  const dataEpoch = "inert-test-epoch-0000";
+
+  // 预置 5 个核心集合的合成测试数据
+  await db.setDoc("identities", "id:wx_mini:inert:0000", { userId, provider: "wx_mini", subject: "inert_oid" });
+  await db.setDoc("accounts", `acc:${userId}`, { userId, dataEpoch, status: "active", revision: 1 });
+  await db.setDoc("preferences", `pref:${userId}:${dataEpoch}`, { userId, dataEpoch, dailyGoalGroups: 3, version: 1 });
+  await db.setDoc("sessions", `ses:${userId}:${dataEpoch}:s1`, {
+    userId,
+    dataEpoch,
+    sessionId: "s1",
+    dayKey: "2026-12-29",
+    finished: true
+  });
+  await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:2026-12-29`, {
+    userId,
+    dataEpoch,
+    dayKey: "2026-12-29",
+    goalGroups: 3,
+    completedCount: 1,
+    partialCount: 0,
+    revision: 1
+  });
+
+  let currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_http" };
+  const prevAdminSecret = process.env.TILEMO_CLEANUP_ADMIN_SECRET;
+  const validAdminSecret = "syn_test_cleanup_admin_secret_32bytes_min";
+
+  const assertAllFiveCollectionsIntact = () => {
+    assert.equal(db.count("identities"), 1);
+    assert.equal(db.count("accounts"), 1);
+    assert.equal(db.count("preferences"), 1);
+    assert.equal(db.count("sessions"), 1);
+    assert.equal(db.count("daily_stats"), 1);
+  };
+
+  try {
+    await withMockedCleanupEntry(db, () => currentWxContext, async (cleanupEntry) => {
+      const replayPayload = {
+        Type: "Timer",
+        operation: "replayDeletionManifest",
+        manifest: [{ userId, dataEpoch }]
+      };
+
+      // 1. 复现校验：SOURCE=wx_http + Type="Timer" 必须返回 FORBIDDEN 且 5 个集合零改动
+      delete process.env.TILEMO_CLEANUP_ADMIN_SECRET;
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_http" };
+      await assert.rejects(
+        () => cleanupEntry.main(replayPayload),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      assertAllFiveCollectionsIntact();
+
+      // 2. wx_http_custom 与空 SOURCE 携带 TriggerName 同样拒绝
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_http_gateway" };
+      await assert.rejects(
+        () => cleanupEntry.main({ TriggerName: "cleanupTimer", operation: "replayDeletionManifest", manifest: [{ userId, dataEpoch }] }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      assertAllFiveCollectionsIntact();
+
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "" };
+      await assert.rejects(
+        () => cleanupEntry.main({ Type: "Timer", TriggerName: "cleanupTimer" }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      await assert.rejects(
+        () => cleanupEntry.main({ TriggerName: "cleanupTimer", operation: "rebuildDailyStats", userId, dataEpoch }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      assertAllFiveCollectionsIntact();
+
+      // 3. 未知平台 SOURCE 拒绝
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_unknown_entry" };
+      await assert.rejects(
+        () => cleanupEntry.main({ Type: "Timer" }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+
+      // 4. 缺失或过短的管理员密钥必须 fail closed（不得回退为 timer）
+      process.env.TILEMO_CLEANUP_ADMIN_SECRET = "too_short_secret";
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "" };
+      await assert.rejects(
+        () =>
+          cleanupEntry.main({
+            Type: "Timer",
+            adminSecret: "too_short_secret",
+            operation: "replayDeletionManifest",
+            manifest: [{ userId, dataEpoch }]
+          }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      assertAllFiveCollectionsIntact();
+
+      // 5. 即使配置了有效管理员密钥，wx_http / wx_client / 携带 OPENID / 未知非空 SOURCE 仍全部拒绝
+      process.env.TILEMO_CLEANUP_ADMIN_SECRET = validAdminSecret;
+      for (const blockedCtx of [
+        { APPID: "", OPENID: "", SOURCE: "wx_http" },
+        { APPID: "", OPENID: "", SOURCE: "wx_client" },
+        { APPID: "wx_app", OPENID: "oid_client_1", SOURCE: "" },
+        { APPID: "", OPENID: "", SOURCE: "wx_unknown_entry" }
+      ]) {
+        currentWxContext = blockedCtx;
+        await assert.rejects(
+          () =>
+            cleanupEntry.main({
+              adminSecret: validAdminSecret,
+              operation: "replayDeletionManifest",
+              manifest: [{ userId, dataEpoch }]
+            }),
+          (err) => err && err.code === "FORBIDDEN"
+        );
+      }
+      assertAllFiveCollectionsIntact();
+
+      // 6. 合法 CloudBase 定时触发上下文（SOURCE="wx_timer"）可执行常规队列清理，但严禁执行管理操作
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_timer" };
+      const timerRun = await cleanupEntry.main({ Type: "Timer", TriggerName: "cleanupTimer" });
+      assert.equal(timerRun.ok, true);
+      assert.equal(timerRun.processedCount, 0);
+      assertAllFiveCollectionsIntact();
+
+      await assert.rejects(
+        () => cleanupEntry.main({ operation: "replayDeletionManifest", manifest: [{ userId, dataEpoch }] }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      await assert.rejects(
+        () => cleanupEntry.main({ operation: "rebuildDailyStats", userId, dataEpoch }),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+      assertAllFiveCollectionsIntact();
+
+      // 7. 授权 internal_admin（有效 32+ 字节密钥，非 HTTP/非客户端来源）可执行 rebuildDailyStats 与 replayDeletionManifest
+      currentWxContext = { APPID: "", OPENID: "", SOURCE: "" };
+      const rebuildRes = await cleanupEntry.main({
+        adminSecret: validAdminSecret,
+        operation: "rebuildDailyStats",
+        userId,
+        dataEpoch
+      });
+      assert.equal(rebuildRes.ok, true);
+      assert.equal(rebuildRes.operation, "rebuildDailyStats");
+
+      const replayRes = await cleanupEntry.main({
+        adminSecret: validAdminSecret,
+        operation: "replayDeletionManifest",
+        manifest: [{ userId, dataEpoch }]
+      });
+      assert.equal(replayRes.ok, true);
+      assert.equal(replayRes.operation, "replayDeletionManifest");
+      assert.equal(replayRes.replayedCount, 1);
+      assert.equal(db.count("identities"), 0);
+      assert.equal(db.count("accounts"), 0);
+      assert.equal(db.count("preferences"), 0);
+      assert.equal(db.count("sessions"), 0);
+      assert.equal(db.count("daily_stats"), 0);
+    });
+  } finally {
+    if (prevAdminSecret === undefined) delete process.env.TILEMO_CLEANUP_ADMIN_SECRET;
+    else process.env.TILEMO_CLEANUP_ADMIN_SECRET = prevAdminSecret;
+  }
+});
+
+test("T09：常规清理队列拒绝 wx_http 伪造 Type/TriggerName，不处理待删任务与过期回执", async () => {
+  const db = new MemoryDb();
+  const userId = "inert-queue-user-0001";
+  const dataEpoch = "inert-queue-epoch-0001";
+  const pendingJobId = `deljob:${userId}:${dataEpoch}`;
+  const expiredReceiptId = "deljob:expired-user-0002:epoch-0002";
+
+  // 预置待处理 deletion_jobs 与关联业务数据，以及一条已过期的已完成回执
+  await db.setDoc("identities", "id:wx_mini:inert:0001", { userId, provider: "wx_mini", subject: "inert_oid_1" });
+  await db.setDoc("accounts", `acc:${userId}`, { userId, dataEpoch, status: "deleting", revision: 1 });
+  await db.setDoc("preferences", `pref:${userId}:${dataEpoch}`, { userId, dataEpoch, dailyGoalGroups: 3, version: 1 });
+  await db.setDoc("sessions", `ses:${userId}:${dataEpoch}:s1`, {
+    userId,
+    dataEpoch,
+    sessionId: "s1",
+    dayKey: "2026-12-29",
+    finished: true
+  });
+  await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:2026-12-29`, {
+    userId,
+    dataEpoch,
+    dayKey: "2026-12-29",
+    goalGroups: 3,
+    completedCount: 1,
+    partialCount: 0,
+    revision: 1
+  });
+  await db.setDoc("deletion_jobs", pendingJobId, {
+    jobId: "job_pending_0001",
+    userId,
+    dataEpoch,
+    state: "pending",
+    requestedAt: 1000,
+    updatedAt: 1000,
+    expiresAt: Date.now() + 604800000
+  });
+  await db.setDoc("deletion_jobs", expiredReceiptId, {
+    jobId: "job_expired_0002",
+    userId: "expired-user-0002",
+    dataEpoch: "epoch-0002",
+    state: "completed",
+    requestedAt: 100,
+    updatedAt: 200,
+    expiresAt: 1000
+  });
+
+  let currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_http" };
+  await withMockedCleanupEntry(db, () => currentWxContext, async (cleanupEntry) => {
+    // 1. wx_http + 伪造 Type="Timer" 与 TriggerName 调用常规清理队列，必须返回 FORBIDDEN
+    for (const spoofedEvent of [
+      { Type: "Timer" },
+      { TriggerName: "cleanupTimer" },
+      { Type: "Timer", TriggerName: "cleanupTimer" }
+    ]) {
+      await assert.rejects(
+        () => cleanupEntry.main(spoofedEvent),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+    }
+
+    // 2. 待删任务、关联业务数据与已过期回执均保持原样，未被处理或清除
+    const pendingJobAfterSpoof = await db.getDoc("deletion_jobs", pendingJobId);
+    assert.ok(pendingJobAfterSpoof);
+    assert.equal(pendingJobAfterSpoof.state, "pending");
+    const expiredReceiptAfterSpoof = await db.getDoc("deletion_jobs", expiredReceiptId);
+    assert.ok(expiredReceiptAfterSpoof);
+    assert.equal(expiredReceiptAfterSpoof.state, "completed");
+    assert.equal(db.count("identities"), 1);
+    assert.equal(db.count("accounts"), 1);
+    assert.equal(db.count("preferences"), 1);
+    assert.equal(db.count("sessions"), 1);
+    assert.equal(db.count("daily_stats"), 1);
+
+    // 3. 对照验证：合法平台定时器（SOURCE="wx_timer"）可正常处理待删任务并清理过期回执
+    currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_timer" };
+    const timerRes = await cleanupEntry.main({ Type: "Timer", TriggerName: "cleanupTimer" });
+    assert.equal(timerRes.ok, true);
+    assert.equal(timerRes.processedCount, 1);
+    assert.equal(timerRes.expiredReceiptsPurged, 1);
+
+    const completedJob = await db.getDoc("deletion_jobs", pendingJobId);
+    assert.ok(completedJob);
+    assert.equal(completedJob.state, "completed");
+    assert.equal(await db.getDoc("deletion_jobs", expiredReceiptId), null);
+    assert.equal(db.count("identities"), 0);
+    assert.equal(db.count("accounts"), 0);
+    assert.equal(db.count("preferences"), 0);
+    assert.equal(db.count("sessions"), 0);
+    assert.equal(db.count("daily_stats"), 0);
+  });
 });

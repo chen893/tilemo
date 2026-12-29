@@ -389,15 +389,22 @@ test("T13：rebuildDailyStats 按明细精准重建每日汇总、保留原 goal
     revision: 1
   });
 
-  // 严禁客户端直调 rebuildDailyStats
-  await assert.rejects(
-    () =>
-      env.runCleanup(
-        { operation: "rebuildDailyStats", userId, dataEpoch },
-        { OPENID: "syn_openid_t13_rebuild", SOURCE: "wx_client" }
-      ),
-    (err) => err && err.code === "FORBIDDEN"
-  );
+  // 严禁客户端直调、wx_http 或 timer 触发 rebuildDailyStats
+  for (const forbiddenCtx of [
+    { OPENID: "syn_openid_t13_rebuild", SOURCE: "wx_client" },
+    { SOURCE: "wx_http", triggerSource: "internal_admin" },
+    { triggerSource: "timer" },
+    { SOURCE: "wx_timer" }
+  ]) {
+    await assert.rejects(
+      () => env.runCleanup({ operation: "rebuildDailyStats", userId, dataEpoch }, forbiddenCtx),
+      (err) => err && err.code === "FORBIDDEN"
+    );
+    await assert.rejects(
+      () => rebuildDailyStats({ db: env.db, userId, dataEpoch }, forbiddenCtx),
+      (err) => err && err.code === "FORBIDDEN"
+    );
+  }
 
   // 通过受限内部运维上下文执行明细重建
   const rebuildRes = await env.runCleanup(
@@ -589,15 +596,29 @@ test("T13：备份恢复演练先重放 deletion_jobs 清单，彻底清除复�
   assert.equal(env.db.count("identities"), 2, "模拟备份回滚后用户 A 的身份记录已复活");
   assert.equal(env.db.count("sessions"), 3, "模拟备份回滚后用户 A 的明细记录已复活");
 
-  // 严禁客户端直调 replayDeletionManifest
-  await assert.rejects(
-    () =>
-      replayDeletionManifest(
-        { db: env.db, manifest: deletionManifest },
-        { OPENID: "syn_openid_t13_user_a", SOURCE: "wx_client" }
-      ),
-    (err) => err && err.code === "FORBIDDEN"
-  );
+  // 严禁客户端直调、wx_http 或 timer 触发 replayDeletionManifest
+  for (const forbiddenCtx of [
+    { OPENID: "syn_openid_t13_user_a", SOURCE: "wx_client" },
+    { SOURCE: "wx_http", triggerSource: "internal_admin" },
+    { triggerSource: "timer" },
+    { SOURCE: "wx_timer" }
+  ]) {
+    await assert.rejects(
+      () => replayDeletionManifest({ db: env.db, manifest: deletionManifest }, forbiddenCtx),
+      (err) => err && err.code === "FORBIDDEN"
+    );
+    await assert.rejects(
+      () =>
+        env.runCleanup(
+          {
+            operation: "replayDeletionManifest",
+            manifest: deletionManifest
+          },
+          forbiddenCtx
+        ),
+      (err) => err && err.code === "FORBIDDEN"
+    );
+  }
 
   // 4. 在开放查询前先执行 replayDeletionManifest 重放有效删除清单
   const replayRes = await env.runCleanup(

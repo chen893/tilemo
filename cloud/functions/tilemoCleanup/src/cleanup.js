@@ -25,24 +25,82 @@ const DELETION_STATE = Object.freeze({
   RETRY_NEEDED: "retry_needed"
 });
 
-function assertInternalCaller(triggerContext) {
+const TRUSTED_TIMER_SOURCES = new Set(["timer", "wx_timer"]);
+const TRUSTED_ADMIN_SOURCES = new Set(["internal_admin"]);
+
+function normalizeSource(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function assertInternalCaller(triggerContext, requiredRole) {
   if (!triggerContext || typeof triggerContext !== "object") {
     const err = new Error("拒绝未授权调用：缺少内部触发上下文");
     err.code = "FORBIDDEN";
     throw err;
   }
   // 任何携带小程序客户端 OPENID 的请求均视为客户端直调，一律拒绝
-  if (triggerContext.OPENID || triggerContext.openId) {
+  if (triggerContext.OPENID || triggerContext.openId || triggerContext.FROM_OPENID) {
     const err = new Error("禁止客户端直接调用清理云函数");
     err.code = "FORBIDDEN";
     throw err;
   }
-  const source = triggerContext.triggerSource || triggerContext.SOURCE || "";
-  if (source !== "timer" && source !== "internal_admin") {
+
+  const platformSource = normalizeSource(
+    triggerContext.SOURCE !== undefined ? triggerContext.SOURCE : triggerContext.source
+  );
+  const normalizedPlatformLower = platformSource.toLowerCase();
+  const triggerSource = normalizeSource(triggerContext.triggerSource);
+
+  // 严禁公网 HTTP（wx_http*）及客户端来源（wx_client）调用，即使携带 triggerSource 也不得绕过
+  if (
+    normalizedPlatformLower &&
+    (normalizedPlatformLower.startsWith("wx_http") || normalizedPlatformLower === "wx_client")
+  ) {
+    const err = new Error("禁止通过公网 HTTP 或客户端来源调用清理云函数");
+    err.code = "FORBIDDEN";
+    throw err;
+  }
+
+  let role = "";
+  if (platformSource) {
+    if (TRUSTED_TIMER_SOURCES.has(platformSource)) {
+      if (triggerSource && triggerSource !== "timer") {
+        const err = new Error("定时触发上下文不得伪装为其他内部角色");
+        err.code = "FORBIDDEN";
+        throw err;
+      }
+      role = "timer";
+    } else if (TRUSTED_ADMIN_SOURCES.has(platformSource)) {
+      if (triggerSource && triggerSource !== "internal_admin") {
+        const err = new Error("内部运维上下文不得伪装为其他内部角色");
+        err.code = "FORBIDDEN";
+        throw err;
+      }
+      role = "internal_admin";
+    } else {
+      const err = new Error("未识别的清理触发来源，拒绝调用");
+      err.code = "FORBIDDEN";
+      throw err;
+    }
+  } else if (triggerSource === "internal_admin") {
+    role = "internal_admin";
+  } else if (triggerSource === "timer") {
+    role = "timer";
+  }
+
+  if (role !== "timer" && role !== "internal_admin") {
     const err = new Error("仅允许定时触发器或受限内部运维触发清理任务");
     err.code = "FORBIDDEN";
     throw err;
   }
+
+  if (requiredRole && role !== requiredRole) {
+    const err = new Error("当前调用身份无权执行该受限运维操作");
+    err.code = "FORBIDDEN";
+    throw err;
+  }
+
+  return role;
 }
 
 async function deleteCollectionByFilterInBatches(db, collection, where, batchSize) {
@@ -178,7 +236,7 @@ async function queryAllByFilter(db, collection, where, batchSize) {
  * - 在事务内再次校验 accounts.revision 未发生变化，防止覆盖并发新写入。
  */
 async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, triggerContext) {
-  assertInternalCaller(triggerContext);
+  assertInternalCaller(triggerContext, "internal_admin");
 
   if (!db || typeof db.runTransaction !== "function" || typeof db.getDoc !== "function") {
     throw createOpsError("INVALID_INPUT", "重建汇总需要支持事务与单文档读取的仓储实例");
@@ -308,7 +366,7 @@ async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, t
  * - 确保已删除账户绝不会因备份回滚而“复活”，且不影响其他有效用户数据。
  */
 async function replayDeletionManifest({ db, manifest, batchSize, nowFn }, triggerContext) {
-  assertInternalCaller(triggerContext);
+  assertInternalCaller(triggerContext, "internal_admin");
 
   const now = typeof nowFn === "function" ? nowFn : () => Date.now();
   const limitBatch = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : 50;
@@ -447,6 +505,7 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
     assertInternalCaller(triggerContext);
 
     if (event && event.operation === "rebuildDailyStats") {
+      assertInternalCaller(triggerContext, "internal_admin");
       return rebuildDailyStats(
         {
           db,
@@ -460,6 +519,7 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
     }
 
     if (event && event.operation === "replayDeletionManifest") {
+      assertInternalCaller(triggerContext, "internal_admin");
       return replayDeletionManifest(
         {
           db,
@@ -518,6 +578,8 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
 }
 
 module.exports = {
+  TRUSTED_TIMER_SOURCES,
+  TRUSTED_ADMIN_SOURCES,
   assertInternalCaller,
   rebuildDailyStats,
   replayDeletionManifest,

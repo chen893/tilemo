@@ -32,6 +32,7 @@
 |---|---|---|---|
 | `TILEMO_ALLOWED_APPIDS` | `tilemoApi` | **必填** | 允许访问的小程序 AppID 白名单（逗号分隔） |
 | `TILEMO_TOKEN_HMAC_SECRET` | `tilemoApi` | **必填** | 签发分页游标与删除回执凭证的 32+ 字节高熵随机密钥；**严禁入库或入包**，建议支持定期轮换窗口 |
+| `TILEMO_CLEANUP_ADMIN_SECRET` | `tilemoCleanup` | **必填（启用手动运维时）** | 手动执行受限运维操作（`rebuildDailyStats` / `replayDeletionManifest`）的服务端管理员密钥，须为至少 32 位高熵随机字符串；缺失或不足 32 位时自动 fail-closed 拒绝调用，**严禁入库或入包** |
 | `TILEMO_CONSENT_VERSION` | `tilemoApi` | 推荐 | 当前有效单独同意版本（默认 `2026-12-v1`） |
 | `TILEMO_DEFAULT_PAGE_LIMIT` / `TILEMO_MAX_PAGE_LIMIT` | `tilemoApi` | 可选 | 分页默认 30、硬上限 100 |
 | `TILEMO_MAX_FUTURE_SKEW_MS` | `tilemoApi` | 可选 | 防止未来时间作弊偏移上限（默认 `300000`，即 5 分钟） |
@@ -44,7 +45,7 @@
 
 上线构建前必须执行安全审查，确认以下内容**绝对不存在**于小程序代码包、前端配置或 Git 仓库中：
 1. 小程序 `AppSecret`、微信支付/开放平台密钥；
-2. `TILEMO_TOKEN_HMAC_SECRET` 或任何用于签名的私钥；
+2. `TILEMO_TOKEN_HMAC_SECRET`、`TILEMO_CLEANUP_ADMIN_SECRET` 或任何用于签名/运维鉴权的私钥；
 3. 腾讯云 API SecretId / SecretKey 或数据库管理员凭据；
 4. 真实生产用户的 `openId`、`userId`、训练记录或导出文件；
 5. 内部运维触发凭据、未脱敏的调试日志脚本或跳过安全规则的测试后门。
@@ -63,7 +64,7 @@
    按 `cloud/schema/collections.json` 为 `identities`、`sessions`、`daily_stats`、`deletion_jobs` 创建全部复合索引与过期扫描索引。
 4. **注入环境变量并部署云函数**
    - 部署 `tilemoApi`（关闭公网 HTTP 触发，仅允许小程序云调用）；
-   - 部署 `tilemoCleanup`（**禁止客户端直接调用**，仅配置定时触发器与受限内部运维触发，并核对实际部署版本中 `cloud.getWXContext()` 的 `APPID` / `OPENID` / `SOURCE` 字段）。
+   - 部署 `tilemoCleanup`（**禁止客户端直接调用**，仅配置定时触发器与受限内部运维触发；若需手动执行 `rebuildDailyStats` / `replayDeletionManifest`，注入至少 32 位的 `TILEMO_CLEANUP_ADMIN_SECRET` 环境变量，并核对实际部署版本中 `cloud.getWXContext()` 的 `APPID` / `OPENID` / `SOURCE` 字段）。
 5. **生产专用测试账号最小闭环实测并彻底清理合成数据**
    - 验证客户端直连任意集合被安全规则拒绝；
    - 使用生产专用测试微信账号依次验证：拒绝同意零落库（T01）→ 开户（T02）→ 写入与幂等防重（T03–T05）→ 偏好乐观锁（T08）→ 分页导出（T10）→ 撤回删除与 `tilemoCleanup` 清理完成（T11）；
@@ -118,7 +119,7 @@
   - `ts`（时间戳）、`action`（业务动作名）、`requestId`（脱敏/截断后的请求编号）、`ok`（布尔值）、`errorCode`（统一错误码或 `null`）、`durationMs`（耗时毫秒数）。
 - **严禁打印的内容**：
   - 严禁打印任何用户的 `openId`、`unionId`、`userId` 或 `identities` 映射；
-  - 严禁打印 `TILEMO_TOKEN_HMAC_SECRET`、`cursor` 原文、`receiptToken` 原文；
+  - 严禁打印 `TILEMO_TOKEN_HMAC_SECRET`、`TILEMO_CLEANUP_ADMIN_SECRET`、`adminSecret`、`cursor` 原文、`receiptToken` 原文；
   - 严禁打印训练明细内容（`sessions` 字段）、用户偏好详情或完整 `event` 请求体/响应体。
 
 ---
@@ -153,9 +154,10 @@
 
 当发现某账户 `daily_stats` 计数与 `sessions` 明细不一致时：
 1. 如该账户存在持续并发写入风险，建议先评估是否开启短时写保护或错峰执行；
-2. 通过**受限内部运维通道**（`triggerSource: "internal_admin"`，严禁客户端调用）触发 `tilemoCleanup`：
+2. 通过**受限内部运维通道**（非客户端、非公网 HTTP 触发；须已在 `tilemoCleanup` 环境变量中配置至少 32 位的 `TILEMO_CLEANUP_ADMIN_SECRET`，并在请求载荷中传入匹配的 `adminSecret`）触发 `tilemoCleanup`：
    ```json
    {
+     "adminSecret": "<与服务端 TILEMO_CLEANUP_ADMIN_SECRET 一致的 32+ 位密钥>",
      "operation": "rebuildDailyStats",
      "userId": "<目标 userId>",
      "dataEpoch": "<目标 dataEpoch>",
@@ -174,9 +176,10 @@
 1. **隔离环境恢复**：将目标时间点的数据库备份恢复至**独立的隔离恢复环境**（严禁直接覆盖生产库）；保持该环境对外写入关闭（`TILEMO_WRITES_DISABLED=true`）且读取隔离（`TILEMO_READS_AND_EXPORT_DISABLED=true`）。
 2. **第一时间重放有效删除清单（防“复活”，T13）**：
    - 收集恢复时间点之后至故障前全部有效 `deletion_jobs` 清单（`manifest`）；
-   - 通过受限内部运维通道触发 `tilemoCleanup` 执行 `replayDeletionManifest`：
+   - 通过**受限内部运维通道**（非客户端、非公网 HTTP 触发；须在 `tilemoCleanup` 环境变量中配置至少 32 位的 `TILEMO_CLEANUP_ADMIN_SECRET`，并在请求载荷中传入匹配的 `adminSecret`）触发 `tilemoCleanup` 执行 `replayDeletionManifest`：
      ```json
      {
+       "adminSecret": "<与服务端 TILEMO_CLEANUP_ADMIN_SECRET 一致的 32+ 位密钥>",
        "operation": "replayDeletionManifest",
        "manifest": [
          {
