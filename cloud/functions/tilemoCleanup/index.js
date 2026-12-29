@@ -8,6 +8,7 @@
 const crypto = require("node:crypto");
 const {
   TRUSTED_TIMER_SOURCES,
+  TRUSTED_ADMIN_SOURCES,
   createCleanupRunner,
   rebuildDailyStats,
   replayDeletionManifest
@@ -189,7 +190,16 @@ function resolveTriggerContext(event, wxContext, env) {
     };
   }
 
-  // 手动内部运维操作：必须通过环境变量配置的服务端管理员密钥并通过 timingSafeEqual 校验
+  // 未知的非空平台来源一律拒绝，即使携带有效 adminSecret 也不得提升为 internal_admin
+  if (platformSource && !TRUSTED_ADMIN_SOURCES.has(platformSource)) {
+    return {
+      OPENID: "",
+      SOURCE: platformSource,
+      triggerSource: ""
+    };
+  }
+
+  // 手动内部运维操作：仅允许空 SOURCE 或显式白名单内部来源，且必须通过环境变量配置的服务端管理员密钥校验
   const providedSecret = event && typeof event.adminSecret === "string" ? event.adminSecret : "";
   const expectedSecret = runtimeEnv[ADMIN_SECRET_ENV_VAR];
   if (providedSecret && verifyAdminSecret(providedSecret, expectedSecret)) {
@@ -200,9 +210,10 @@ function resolveTriggerContext(event, wxContext, env) {
     };
   }
 
+  // 密钥未通过校验时 fail closed，不得透传 internal_admin 来源绕过鉴权
   return {
     OPENID: "",
-    SOURCE: platformSource,
+    SOURCE: TRUSTED_ADMIN_SOURCES.has(platformSource) ? "" : platformSource,
     triggerSource: ""
   };
 }

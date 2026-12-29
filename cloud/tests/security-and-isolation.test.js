@@ -469,12 +469,13 @@ test("T09：tilemoCleanup exports.main 拒绝伪造 Timer/TriggerName、wx_http/
       );
       assertAllFiveCollectionsIntact();
 
-      // 5. 即使配置了有效管理员密钥，wx_http / wx_client / 携带 OPENID 仍全部拒绝
+      // 5. 即使配置了有效管理员密钥，wx_http / wx_client / 携带 OPENID / 未知非空 SOURCE 仍全部拒绝
       process.env.TILEMO_CLEANUP_ADMIN_SECRET = validAdminSecret;
       for (const blockedCtx of [
         { APPID: "", OPENID: "", SOURCE: "wx_http" },
         { APPID: "", OPENID: "", SOURCE: "wx_client" },
-        { APPID: "wx_app", OPENID: "oid_client_1", SOURCE: "" }
+        { APPID: "wx_app", OPENID: "oid_client_1", SOURCE: "" },
+        { APPID: "", OPENID: "", SOURCE: "wx_unknown_entry" }
       ]) {
         currentWxContext = blockedCtx;
         await assert.rejects(
@@ -535,4 +536,96 @@ test("T09：tilemoCleanup exports.main 拒绝伪造 Timer/TriggerName、wx_http/
     if (prevAdminSecret === undefined) delete process.env.TILEMO_CLEANUP_ADMIN_SECRET;
     else process.env.TILEMO_CLEANUP_ADMIN_SECRET = prevAdminSecret;
   }
+});
+
+test("T09：常规清理队列拒绝 wx_http 伪造 Type/TriggerName，不处理待删任务与过期回执", async () => {
+  const db = new MemoryDb();
+  const userId = "inert-queue-user-0001";
+  const dataEpoch = "inert-queue-epoch-0001";
+  const pendingJobId = `deljob:${userId}:${dataEpoch}`;
+  const expiredReceiptId = "deljob:expired-user-0002:epoch-0002";
+
+  // 预置待处理 deletion_jobs 与关联业务数据，以及一条已过期的已完成回执
+  await db.setDoc("identities", "id:wx_mini:inert:0001", { userId, provider: "wx_mini", subject: "inert_oid_1" });
+  await db.setDoc("accounts", `acc:${userId}`, { userId, dataEpoch, status: "deleting", revision: 1 });
+  await db.setDoc("preferences", `pref:${userId}:${dataEpoch}`, { userId, dataEpoch, dailyGoalGroups: 3, version: 1 });
+  await db.setDoc("sessions", `ses:${userId}:${dataEpoch}:s1`, {
+    userId,
+    dataEpoch,
+    sessionId: "s1",
+    dayKey: "2026-12-29",
+    finished: true
+  });
+  await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:2026-12-29`, {
+    userId,
+    dataEpoch,
+    dayKey: "2026-12-29",
+    goalGroups: 3,
+    completedCount: 1,
+    partialCount: 0,
+    revision: 1
+  });
+  await db.setDoc("deletion_jobs", pendingJobId, {
+    jobId: "job_pending_0001",
+    userId,
+    dataEpoch,
+    state: "pending",
+    requestedAt: 1000,
+    updatedAt: 1000,
+    expiresAt: Date.now() + 604800000
+  });
+  await db.setDoc("deletion_jobs", expiredReceiptId, {
+    jobId: "job_expired_0002",
+    userId: "expired-user-0002",
+    dataEpoch: "epoch-0002",
+    state: "completed",
+    requestedAt: 100,
+    updatedAt: 200,
+    expiresAt: 1000
+  });
+
+  let currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_http" };
+  await withMockedCleanupEntry(db, () => currentWxContext, async (cleanupEntry) => {
+    // 1. wx_http + 伪造 Type="Timer" 与 TriggerName 调用常规清理队列，必须返回 FORBIDDEN
+    for (const spoofedEvent of [
+      { Type: "Timer" },
+      { TriggerName: "cleanupTimer" },
+      { Type: "Timer", TriggerName: "cleanupTimer" }
+    ]) {
+      await assert.rejects(
+        () => cleanupEntry.main(spoofedEvent),
+        (err) => err && err.code === "FORBIDDEN"
+      );
+    }
+
+    // 2. 待删任务、关联业务数据与已过期回执均保持原样，未被处理或清除
+    const pendingJobAfterSpoof = await db.getDoc("deletion_jobs", pendingJobId);
+    assert.ok(pendingJobAfterSpoof);
+    assert.equal(pendingJobAfterSpoof.state, "pending");
+    const expiredReceiptAfterSpoof = await db.getDoc("deletion_jobs", expiredReceiptId);
+    assert.ok(expiredReceiptAfterSpoof);
+    assert.equal(expiredReceiptAfterSpoof.state, "completed");
+    assert.equal(db.count("identities"), 1);
+    assert.equal(db.count("accounts"), 1);
+    assert.equal(db.count("preferences"), 1);
+    assert.equal(db.count("sessions"), 1);
+    assert.equal(db.count("daily_stats"), 1);
+
+    // 3. 对照验证：合法平台定时器（SOURCE="wx_timer"）可正常处理待删任务并清理过期回执
+    currentWxContext = { APPID: "", OPENID: "", SOURCE: "wx_timer" };
+    const timerRes = await cleanupEntry.main({ Type: "Timer", TriggerName: "cleanupTimer" });
+    assert.equal(timerRes.ok, true);
+    assert.equal(timerRes.processedCount, 1);
+    assert.equal(timerRes.expiredReceiptsPurged, 1);
+
+    const completedJob = await db.getDoc("deletion_jobs", pendingJobId);
+    assert.ok(completedJob);
+    assert.equal(completedJob.state, "completed");
+    assert.equal(await db.getDoc("deletion_jobs", expiredReceiptId), null);
+    assert.equal(db.count("identities"), 0);
+    assert.equal(db.count("accounts"), 0);
+    assert.equal(db.count("preferences"), 0);
+    assert.equal(db.count("sessions"), 0);
+    assert.equal(db.count("daily_stats"), 0);
+  });
 });

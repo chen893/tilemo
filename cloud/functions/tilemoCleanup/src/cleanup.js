@@ -26,6 +26,7 @@ const DELETION_STATE = Object.freeze({
 });
 
 const TRUSTED_TIMER_SOURCES = new Set(["timer", "wx_timer"]);
+const TRUSTED_ADMIN_SOURCES = new Set(["internal_admin"]);
 
 function normalizeSource(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -61,23 +62,28 @@ function assertInternalCaller(triggerContext, requiredRole) {
   }
 
   let role = "";
-  if (platformSource && TRUSTED_TIMER_SOURCES.has(platformSource)) {
-    if (triggerSource && triggerSource !== "timer") {
-      const err = new Error("定时触发上下文不得伪装为其他内部角色");
-      err.code = "FORBIDDEN";
-      throw err;
-    }
-    role = "timer";
-  } else if (triggerSource === "internal_admin") {
-    role = "internal_admin";
-  } else if (platformSource) {
-    if (platformSource === "internal_admin") {
+  if (platformSource) {
+    if (TRUSTED_TIMER_SOURCES.has(platformSource)) {
+      if (triggerSource && triggerSource !== "timer") {
+        const err = new Error("定时触发上下文不得伪装为其他内部角色");
+        err.code = "FORBIDDEN";
+        throw err;
+      }
+      role = "timer";
+    } else if (TRUSTED_ADMIN_SOURCES.has(platformSource)) {
+      if (triggerSource && triggerSource !== "internal_admin") {
+        const err = new Error("内部运维上下文不得伪装为其他内部角色");
+        err.code = "FORBIDDEN";
+        throw err;
+      }
       role = "internal_admin";
     } else {
       const err = new Error("未识别的清理触发来源，拒绝调用");
       err.code = "FORBIDDEN";
       throw err;
     }
+  } else if (triggerSource === "internal_admin") {
+    role = "internal_admin";
   } else if (triggerSource === "timer") {
     role = "timer";
   }
@@ -573,6 +579,7 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
 
 module.exports = {
   TRUSTED_TIMER_SOURCES,
+  TRUSTED_ADMIN_SOURCES,
   assertInternalCaller,
   rebuildDailyStats,
   replayDeletionManifest,
