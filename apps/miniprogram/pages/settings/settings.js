@@ -288,9 +288,15 @@ Page({
 
   // ---------- 本地设备偏好（离线可修改、独立重置） ----------
   saveDevicePrefs: function (patch) {
-    var next = appStore.updateDevicePrefs(patch);
-    this.renderFromState(appStore.getState());
-    return next;
+    try {
+      var next = appStore.updateDevicePrefs(patch);
+      this.renderFromState(appStore.getState());
+      return next;
+    } catch (e) {
+      wx.showToast({ title: "本机存储空间不足，偏好未能保存", icon: "none" });
+      this.renderFromState(appStore.getState());
+      return appStore.getState().devicePrefs;
+    }
   },
 
   onToggleSound: function () {

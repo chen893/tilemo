@@ -437,6 +437,7 @@ Component({
       var phaseSec = s.phase === "contract" ? plan.contract || 1 : plan.relax || 1;
       var settings = this.settings || appStore.getStore().getSettings();
 
+      // 仅在云端记录已开启且收到云端确认回执（saved_cloud）后才显示今日进度摘要，避免保存中/未同意/暂存失败时展示虚假或过期统计。
       var doneSummary = "";
       if (s.stage === "done" && appStore.isCloudRecordingEnabled() && this.data.saveState === "saved_cloud") {
         var prog = appStore.getTodayProgress(appStore.getStore());

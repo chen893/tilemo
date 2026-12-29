@@ -929,6 +929,7 @@ AppStoreContainer.prototype.retryOutboxItem = function (sessionId, callOptions) 
         state: "saved_cloud",
         day: day,
         duplicate: duplicate,
+        revision: res.revision || (res.data && res.data.revision),
         prevStreak: prevStreak,
         nextStreak: nextStreak,
         milestone: milestone
@@ -966,9 +967,12 @@ AppStoreContainer.prototype._handleReadError = function (errorObj) {
   }
 };
 
-// onHide 时标记遮蔽历史内容，避免后台截屏或切回前暴露隐私记录。
+// onHide 时标记遮蔽历史内容，避免后台截屏或切回前暴露隐私记录；同时停止前台退避重试计时器。
 AppStoreContainer.prototype.setHistoryMasked = function (masked) {
   var next = !!masked;
+  if (next) {
+    this.outbox.clearRetryTimer();
+  }
   if (this.state.historyMasked === next) return;
   this.state.historyMasked = next;
   this.emit();
