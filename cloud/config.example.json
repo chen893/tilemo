@@ -1,0 +1,47 @@
+{
+  "$comment": "微信云开发环境配置样板（严禁填写或提交任何真实密钥、AppSecret、数据库凭据或生产用户数据）",
+  "storageNamespace": "tilemo:wx:v1",
+  "consentVersion": "2026-12-v1",
+  "pagination": {
+    "defaultLimit": 30,
+    "maxLimit": 100
+  },
+  "clock": {
+    "maxFutureSkewMs": 300000
+  },
+  "deletion": {
+    "receiptTtlMs": 604800000,
+    "cleanupBatchSize": 50
+  },
+  "transaction": {
+    "maxRetries": 4
+  },
+  "signing": {
+    "hmacSecretEnvVar": "TILEMO_TOKEN_HMAC_SECRET",
+    "note": "部署时通过云函数环境变量注入高熵随机字符串，严禁写入代码仓库或小程序包"
+  },
+  "environments": {
+    "dev": {
+      "channel": "develop",
+      "envId": "REPLACE_WITH_DEV_CLOUDBASE_ENV_ID",
+      "allowedAppIds": [
+        "REPLACE_WITH_MINIPROGRAM_APPID"
+      ],
+      "functions": {
+        "api": "tilemoApi",
+        "cleanup": "tilemoCleanup"
+      }
+    },
+    "prod": {
+      "channel": "release",
+      "envId": "REPLACE_WITH_PROD_CLOUDBASE_ENV_ID",
+      "allowedAppIds": [
+        "REPLACE_WITH_MINIPROGRAM_APPID"
+      ],
+      "functions": {
+        "api": "tilemoApi",
+        "cleanup": "tilemoCleanup"
+      }
+    }
+  }
+}

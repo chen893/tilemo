@@ -1,0 +1,373 @@
+{
+  "description": "Tilemo v1 全动作纯合成请求与响应样例（严禁包含任何真实用户或环境凭据）",
+  "samples": {
+    "account.open": {
+      "request": {
+        "v": 1,
+        "action": "account.open",
+        "requestId": "req_syn_open_01",
+        "data": {
+          "consentVersion": "2026-12-v1",
+          "consented": true,
+          "offsetMin": 480
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_open_01",
+        "data": {
+          "accountId": "usr_syn_demo_001",
+          "dataEpoch": "ep_syn_demo_A",
+          "status": "active",
+          "consentVersion": "2026-12-v1",
+          "revision": 0,
+          "created": true,
+          "preferences": {
+            "dailyGoalGroups": 3,
+            "defaultPlanId": "plan_beginner",
+            "version": 1,
+            "updatedAt": 1798509000000
+          },
+          "summary": {
+            "today": {
+              "dayKey": "2026-12-29",
+              "goalGroups": 3,
+              "completedCount": 0,
+              "partialCount": 0
+            },
+            "streak": {
+              "current": 0,
+              "longest": 0
+            },
+            "totals": {
+              "totalDays": 0,
+              "completedSessions": 0,
+              "partialSessions": 0,
+              "metDays": 0
+            }
+          }
+        }
+      }
+    },
+    "account.resume": {
+      "request": {
+        "v": 1,
+        "action": "account.resume",
+        "requestId": "req_syn_resume_01",
+        "data": {
+          "offsetMin": 480,
+          "lastDataEpoch": "ep_syn_demo_A"
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_resume_01",
+        "data": {
+          "accountId": "usr_syn_demo_001",
+          "dataEpoch": "ep_syn_demo_A",
+          "epochChanged": false,
+          "status": "active",
+          "consentVersion": "2026-12-v1",
+          "revision": 1,
+          "preferences": {
+            "dailyGoalGroups": 3,
+            "defaultPlanId": "plan_beginner",
+            "version": 1,
+            "updatedAt": 1798509000000
+          },
+          "summary": {
+            "today": {
+              "dayKey": "2026-12-29",
+              "goalGroups": 3,
+              "completedCount": 1,
+              "partialCount": 0
+            },
+            "streak": {
+              "current": 0,
+              "longest": 0
+            },
+            "totals": {
+              "totalDays": 1,
+              "completedSessions": 1,
+              "partialSessions": 0,
+              "metDays": 0
+            }
+          }
+        }
+      }
+    },
+    "session.create": {
+      "request": {
+        "v": 1,
+        "action": "session.create",
+        "requestId": "req_syn_session_01",
+        "dataEpoch": "ep_syn_demo_A",
+        "data": {
+          "sessionId": "ses_syn_demo_01",
+          "planId": "plan_beginner",
+          "planVersion": 1,
+          "endedAtMs": 1798509600000,
+          "offsetMin": 480,
+          "completedReps": 10,
+          "durationSec": 60,
+          "finished": true
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_session_01",
+        "data": {
+          "sessionId": "ses_syn_demo_01",
+          "duplicate": false,
+          "revision": 1,
+          "day": {
+            "dayKey": "2026-12-29",
+            "goalGroups": 3,
+            "completedCount": 1,
+            "partialCount": 0,
+            "revision": 1
+          }
+        }
+      }
+    },
+    "history.month": {
+      "request": {
+        "v": 1,
+        "action": "history.month",
+        "requestId": "req_syn_month_01",
+        "dataEpoch": "ep_syn_demo_A",
+        "data": {
+          "month": "2026-12"
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_month_01",
+        "data": {
+          "month": "2026-12",
+          "revision": 1,
+          "days": [
+            {
+              "dayKey": "2026-12-29",
+              "goalGroups": 3,
+              "completedCount": 1,
+              "partialCount": 0,
+              "revision": 1
+            }
+          ]
+        }
+      }
+    },
+    "history.day": {
+      "request": {
+        "v": 1,
+        "action": "history.day",
+        "requestId": "req_syn_day_01",
+        "dataEpoch": "ep_syn_demo_A",
+        "data": {
+          "dayKey": "2026-12-29",
+          "limit": 30
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_day_01",
+        "data": {
+          "day": {
+            "dayKey": "2026-12-29",
+            "goalGroups": 3,
+            "completedCount": 1,
+            "partialCount": 0,
+            "revision": 1
+          },
+          "items": [
+            {
+              "sessionId": "ses_syn_demo_01",
+              "planId": "plan_beginner",
+              "planVersion": 1,
+              "endedAtMs": 1798509600000,
+              "offsetMin": 480,
+              "dayKey": "2026-12-29",
+              "completedReps": 10,
+              "durationSec": 60,
+              "finished": true,
+              "receivedAt": 1798509601000,
+              "revision": 1
+            }
+          ],
+          "nextCursor": null
+        }
+      }
+    },
+    "preferences.update": {
+      "request": {
+        "v": 1,
+        "action": "preferences.update",
+        "requestId": "req_syn_pref_01",
+        "dataEpoch": "ep_syn_demo_A",
+        "data": {
+          "expectedVersion": 1,
+          "dailyGoalGroups": 5,
+          "defaultPlanId": "plan_steady"
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_pref_01",
+        "data": {
+          "revision": 2,
+          "preferences": {
+            "dailyGoalGroups": 5,
+            "defaultPlanId": "plan_steady",
+            "version": 2,
+            "updatedAt": 1798509700000
+          }
+        }
+      }
+    },
+    "data.export": {
+      "request": {
+        "v": 1,
+        "action": "data.export",
+        "requestId": "req_syn_export_01",
+        "dataEpoch": "ep_syn_demo_A",
+        "data": {
+          "limit": 30
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_export_01",
+        "data": {
+          "formatVersion": 1,
+          "snapshotRevision": 2,
+          "preferences": {
+            "dailyGoalGroups": 5,
+            "defaultPlanId": "plan_steady",
+            "version": 2,
+            "updatedAt": 1798509700000
+          },
+          "dailyGoals": [
+            {
+              "dayKey": "2026-12-29",
+              "goalGroups": 3,
+              "completedCount": 1,
+              "partialCount": 0,
+              "revision": 1
+            }
+          ],
+          "items": [
+            {
+              "sessionId": "ses_syn_demo_01",
+              "planId": "plan_beginner",
+              "planVersion": 1,
+              "endedAtMs": 1798509600000,
+              "offsetMin": 480,
+              "dayKey": "2026-12-29",
+              "completedReps": 10,
+              "durationSec": 60,
+              "finished": true,
+              "receivedAt": 1798509601000,
+              "revision": 1
+            }
+          ],
+          "nextCursor": null,
+          "done": true
+        }
+      }
+    },
+    "account.delete": {
+      "request": {
+        "v": 1,
+        "action": "account.delete",
+        "requestId": "req_syn_delete_01",
+        "dataEpoch": "ep_syn_demo_A",
+        "data": {
+          "confirmed": true,
+          "operationId": "op_syn_del_01"
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_delete_01",
+        "data": {
+          "jobId": "job_syn_del_01",
+          "state": "pending",
+          "receiptToken": "rcpt_syn_demo_token_placeholder_01",
+          "expiresAt": 1799114500000
+        }
+      }
+    },
+    "deletion.status": {
+      "request": {
+        "v": 1,
+        "action": "deletion.status",
+        "requestId": "req_syn_del_status_01",
+        "data": {
+          "jobId": "job_syn_del_01",
+          "receiptToken": "rcpt_syn_demo_token_placeholder_01"
+        }
+      },
+      "response": {
+        "ok": true,
+        "requestId": "req_syn_del_status_01",
+        "data": {
+          "jobId": "job_syn_del_01",
+          "state": "completed",
+          "progress": {
+            "sessionsDeleted": 1,
+            "dailyStatsDeleted": 1,
+            "preferencesDeleted": true,
+            "identityDeleted": true,
+            "accountDeleted": true
+          },
+          "requestedAt": 1798509800000,
+          "expiresAt": 1799114500000
+        }
+      }
+    }
+  },
+  "errorSamples": [
+    {
+      "ok": false,
+      "requestId": "req_syn_err_01",
+      "error": {
+        "code": "CONSENT_REQUIRED",
+        "message": "需要明确同意后才能开启云端记录"
+      }
+    },
+    {
+      "ok": false,
+      "requestId": "req_syn_err_02",
+      "error": {
+        "code": "ID_CONFLICT",
+        "message": "同一训练标识的内容不一致"
+      }
+    },
+    {
+      "ok": false,
+      "requestId": "req_syn_err_03",
+      "error": {
+        "code": "VERSION_CONFLICT",
+        "message": "偏好设置已在其他设备更新",
+        "details": {
+          "currentPreferences": {
+            "dailyGoalGroups": 5,
+            "defaultPlanId": "plan_steady",
+            "version": 2,
+            "updatedAt": 1798509700000
+          }
+        }
+      }
+    },
+    {
+      "ok": false,
+      "requestId": "req_syn_err_04",
+      "error": {
+        "code": "RATE_LIMITED",
+        "message": "请求过于频繁，请稍后重试",
+        "retryAfterMs": 2000
+      }
+    }
+  ]
+}

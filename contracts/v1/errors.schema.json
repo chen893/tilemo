@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tilemo.local/contracts/v1/errors.schema.json",
+  "title": "Tilemo v1 统一错误码与错误体",
+  "$defs": {
+    "errorCode": {
+      "type": "string",
+      "enum": [
+        "AUTH_REQUIRED",
+        "CONSENT_REQUIRED",
+        "INVALID_INPUT",
+        "ID_CONFLICT",
+        "STALE_EPOCH",
+        "ACCOUNT_DELETING",
+        "VERSION_CONFLICT",
+        "RATE_LIMITED",
+        "TEMPORARY",
+        "FORBIDDEN",
+        "NOT_FOUND"
+      ]
+    },
+    "errorObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/errorCode"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "retryAfterMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "details": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

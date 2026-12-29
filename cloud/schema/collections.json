@@ -1,0 +1,200 @@
+{
+  "databaseType": "cloudbase-traditional-document",
+  "storageNamespace": "tilemo:wx:v1",
+  "collections": {
+    "identities": {
+      "description": "平台身份到内部随机 userId 的唯一映射，仅身份解析层可读，严禁向客户端暴露。",
+      "deterministicDocId": "id:{provider}:{encode(appId)}:{encode(subject)}",
+      "uniqueKey": ["provider", "appId", "subject"],
+      "fields": {
+        "provider": { "type": "string", "required": true, "enum": ["wx_mini"] },
+        "appId": { "type": "string", "required": true },
+        "subject": { "type": "string", "required": true, "description": "微信可信 openId" },
+        "userId": { "type": "string", "required": true, "description": "服务端生成的随机业务用户 ID" },
+        "createdAt": { "type": "number", "required": true }
+      },
+      "indexes": [
+        {
+          "name": "uk_identity_triple",
+          "unique": true,
+          "keys": [
+            { "field": "provider", "order": "asc" },
+            { "field": "appId", "order": "asc" },
+            { "field": "subject", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_identity_userId",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" }
+          ]
+        }
+      ]
+    },
+    "accounts": {
+      "description": "业务账户主记录，维护当前数据代次、状态、同意版本与全局修订号。",
+      "deterministicDocId": "acc:{userId}",
+      "uniqueKey": ["userId"],
+      "fields": {
+        "userId": { "type": "string", "required": true },
+        "dataEpoch": { "type": "string", "required": true },
+        "status": { "type": "string", "required": true, "enum": ["active", "deleting"] },
+        "consentVersion": { "type": "string", "required": true },
+        "consentedAt": { "type": "number", "required": true },
+        "revision": { "type": "number", "required": true },
+        "createdAt": { "type": "number", "required": true }
+      },
+      "indexes": [
+        {
+          "name": "uk_accounts_userId",
+          "unique": true,
+          "keys": [
+            { "field": "userId", "order": "asc" }
+          ]
+        }
+      ]
+    },
+    "preferences": {
+      "description": "每用户每代次的云端账号偏好，使用 version 乐观锁防止多设备覆盖。",
+      "deterministicDocId": "pref:{userId}:{dataEpoch}",
+      "uniqueKey": ["userId", "dataEpoch"],
+      "fields": {
+        "userId": { "type": "string", "required": true },
+        "dataEpoch": { "type": "string", "required": true },
+        "dailyGoalGroups": { "type": "number", "required": true, "min": 1, "max": 8 },
+        "defaultPlanId": {
+          "type": "string",
+          "required": true,
+          "enum": ["plan_beginner", "plan_steady", "plan_advanced", "plan_quick"]
+        },
+        "version": { "type": "number", "required": true, "min": 1 },
+        "updatedAt": { "type": "number", "required": true }
+      },
+      "indexes": [
+        {
+          "name": "uk_preferences_user_epoch",
+          "unique": true,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" }
+          ]
+        }
+      ]
+    },
+    "sessions": {
+      "description": "追加式单次训练明细（事实来源），按 userId + dataEpoch + sessionId 保证幂等唯一。",
+      "deterministicDocId": "ses:{userId}:{dataEpoch}:{encode(sessionId)}",
+      "uniqueKey": ["userId", "dataEpoch", "sessionId"],
+      "fields": {
+        "userId": { "type": "string", "required": true },
+        "dataEpoch": { "type": "string", "required": true },
+        "sessionId": { "type": "string", "required": true },
+        "planId": { "type": "string", "required": true },
+        "planVersion": { "type": "number", "required": true },
+        "endedAtMs": { "type": "number", "required": true },
+        "offsetMin": { "type": "number", "required": true },
+        "dayKey": { "type": "string", "required": true },
+        "completedReps": { "type": "number", "required": true },
+        "durationSec": { "type": "number", "required": true },
+        "finished": { "type": "boolean", "required": true },
+        "receivedAt": { "type": "number", "required": true },
+        "revision": { "type": "number", "required": true }
+      },
+      "indexes": [
+        {
+          "name": "uk_sessions_user_epoch_sessionId",
+          "unique": true,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "sessionId", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_sessions_day_order",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "dayKey", "order": "asc" },
+            { "field": "endedAtMs", "order": "asc" },
+            { "field": "sessionId", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_sessions_export_revision",
+          "unique": false,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "revision", "order": "asc" },
+            { "field": "sessionId", "order": "asc" }
+          ]
+        }
+      ]
+    },
+    "daily_stats": {
+      "description": "每用户每代次按日统计汇总与当日目标快照，可由 sessions 与原目标快照重建。",
+      "deterministicDocId": "day:{userId}:{dataEpoch}:{dayKey}",
+      "uniqueKey": ["userId", "dataEpoch", "dayKey"],
+      "fields": {
+        "userId": { "type": "string", "required": true },
+        "dataEpoch": { "type": "string", "required": true },
+        "dayKey": { "type": "string", "required": true },
+        "goalGroups": { "type": "number", "required": true, "min": 1, "max": 8 },
+        "completedCount": { "type": "number", "required": true, "min": 0 },
+        "partialCount": { "type": "number", "required": true, "min": 0 },
+        "revision": { "type": "number", "required": true }
+      },
+      "indexes": [
+        {
+          "name": "uk_daily_stats_user_epoch_dayKey",
+          "unique": true,
+          "keys": [
+            { "field": "userId", "order": "asc" },
+            { "field": "dataEpoch", "order": "asc" },
+            { "field": "dayKey", "order": "asc" }
+          ]
+        }
+      ]
+    },
+    "deletion_jobs": {
+      "description": "异步分批删除任务与限时状态回执，同一用户代次仅一项任务，仅服务端读写。",
+      "deterministicDocId": "del:{userId}:{dataEpoch}",
+      "uniqueKey": ["userId", "dataEpoch"],
+      "fields": {
+        "jobId": { "type": "string", "required": true },
+        "userId": { "type": "string", "required": true },
+        "dataEpoch": { "type": "string", "required": true },
+        "operationId": { "type": "string", "required": true },
+        "state": {
+          "type": "string",
+          "required": true,
+          "enum": ["pending", "running", "completed", "retry_needed"]
+        },
+        "progress": { "type": "object", "required": true },
+        "requestedAt": { "type": "number", "required": true },
+        "updatedAt": { "type": "number", "required": true },
+        "expiresAt": { "type": "number", "required": true }
+      },
+      "indexes": [
+        {
+          "name": "uk_deletion_jobs_jobId",
+          "unique": true,
+          "keys": [
+            { "field": "jobId", "order": "asc" }
+          ]
+        },
+        {
+          "name": "idx_deletion_jobs_state_expires",
+          "unique": false,
+          "keys": [
+            { "field": "state", "order": "asc" },
+            { "field": "expiresAt", "order": "asc" }
+          ]
+        }
+      ]
+    }
+  }
+}

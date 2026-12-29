@@ -1,0 +1,29 @@
+{
+  "$comment": "传统文档型云数据库安全规则：所有 6 个集合全部禁止客户端直接读写，仅允许云函数服务端（管理员权限）按动作白名单与归属条件访问。",
+  "rules": {
+    "identities": {
+      "read": false,
+      "write": false
+    },
+    "accounts": {
+      "read": false,
+      "write": false
+    },
+    "preferences": {
+      "read": false,
+      "write": false
+    },
+    "sessions": {
+      "read": false,
+      "write": false
+    },
+    "daily_stats": {
+      "read": false,
+      "write": false
+    },
+    "deletion_jobs": {
+      "read": false,
+      "write": false
+    }
+  }
+}
