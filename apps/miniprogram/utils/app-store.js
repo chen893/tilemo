@@ -114,6 +114,7 @@ function AppStoreContainer(options) {
   this.deviceStore = new storeLib.DeviceStore(this.adapter);
   this.listeners = [];
   this.sessionGeneration = 0;
+  this._verifyOnShowPromise = null;
 
   var self = this;
   this.outbox = new outboxLib.OutboxManager({
@@ -208,6 +209,7 @@ AppStoreContainer.prototype.getState = function () {
     },
     outbox: this.state.outbox,
     historyMasked: this.state.historyMasked,
+    privacyMasked: this.state.historyMasked,
     deletion: this.state.deletion ? Object.assign({}, this.state.deletion) : null,
     pendingDeletion: this.state.pendingDeletion ? Object.assign({}, this.state.pendingDeletion) : null,
     lastSyncAt: this.state.lastSyncAt || 0,
@@ -228,9 +230,21 @@ AppStoreContainer.prototype.hasStoredConsentMeta = function () {
   return !!readSessionMeta(this.adapter);
 };
 
+// 校验异步回包是否仍属于请求发起时的 (sessionGeneration, accountId, dataEpoch)
+AppStoreContainer.prototype._isScopeCurrent = function (capturedGen, capturedAccountId, capturedEpoch) {
+  if (capturedGen !== this.sessionGeneration) return false;
+  if (capturedAccountId || capturedEpoch) {
+    if (!this.state.account) return false;
+    if (capturedAccountId && this.state.account.accountId !== capturedAccountId) return false;
+    if (capturedEpoch && this.state.account.dataEpoch !== capturedEpoch) return false;
+  }
+  return true;
+};
+
 // 清空全部内存视图（换账号/换代次/冻结删除时调用）并递增代次防迟到响应。
 AppStoreContainer.prototype._clearAccountMemoryViews = function (nextStatus, errorObj) {
   this.sessionGeneration += 1;
+  this._verifyOnShowPromise = null;
   this.state.accountStatus = nextStatus || "idle";
   this.state.account = null;
   this.state.preferences = Object.assign({}, storeLib.DEFAULT_ACCOUNT_PREFS);
@@ -518,9 +532,11 @@ AppStoreContainer.prototype.submitSession = function (sessionInput, callOptions)
 
   var prevStreak = (this.state.summary.streak && this.state.summary.streak.current) || 0;
   var capturedGen = this.sessionGeneration;
+  var capturedAccountId = this.state.account && this.state.account.accountId;
+  var capturedEpoch = this.state.account && this.state.account.dataEpoch;
 
   return this.outbox.enqueueAndSubmit(sessionInput, callOptions).then(function (res) {
-    if (capturedGen !== self.sessionGeneration) {
+    if (!self._isScopeCurrent(capturedGen, capturedAccountId, capturedEpoch)) {
       return {
         ok: false,
         stale: true,
@@ -566,6 +582,20 @@ AppStoreContainer.prototype.flushOutbox = function (options) {
   return this.outbox.flush(options || { force: true });
 };
 
+AppStoreContainer.prototype.retryPending = function (options) {
+  return this.flushOutbox(options || { force: true });
+};
+
+AppStoreContainer.prototype.refreshSummary = function (callOptions) {
+  if (!this.isCloudRecordingEnabled() && !this.hasStoredConsentMeta()) {
+    return Promise.resolve({
+      ok: false,
+      error: { code: ERROR_CODES.CONSENT_REQUIRED, message: "尚未开启云端记录。" }
+    });
+  }
+  return this.resumeAccount({ autoFlush: false }, callOptions);
+};
+
 AppStoreContainer.prototype.loadMonth = function (monthKey, callOptions) {
   var self = this;
   if (!this.isCloudRecordingEnabled()) {
@@ -575,9 +605,11 @@ AppStoreContainer.prototype.loadMonth = function (monthKey, callOptions) {
     });
   }
   var capturedGen = this.sessionGeneration;
-  var opts = Object.assign({}, callOptions || {}, { dataEpoch: this.state.account.dataEpoch });
+  var capturedAccountId = this.state.account.accountId;
+  var capturedEpoch = this.state.account.dataEpoch;
+  var opts = Object.assign({}, callOptions || {}, { dataEpoch: capturedEpoch });
   return sessionsService.getMonthHistory({ month: monthKey }, opts).then(function (res) {
-    if (capturedGen !== self.sessionGeneration) {
+    if (!self._isScopeCurrent(capturedGen, capturedAccountId, capturedEpoch)) {
       return { ok: false, stale: true, error: { code: ERROR_CODES.STALE_EPOCH, message: "请求已过期" } };
     }
     if (!res.ok) {
@@ -608,10 +640,12 @@ AppStoreContainer.prototype.loadDay = function (dayKey, params, callOptions) {
     });
   }
   var capturedGen = this.sessionGeneration;
+  var capturedAccountId = this.state.account.accountId;
+  var capturedEpoch = this.state.account.dataEpoch;
   var req = Object.assign({ dayKey: dayKey }, params || {});
-  var opts = Object.assign({}, callOptions || {}, { dataEpoch: this.state.account.dataEpoch });
+  var opts = Object.assign({}, callOptions || {}, { dataEpoch: capturedEpoch });
   return sessionsService.getDayHistory(req, opts).then(function (res) {
-    if (capturedGen !== self.sessionGeneration) {
+    if (!self._isScopeCurrent(capturedGen, capturedAccountId, capturedEpoch)) {
       return { ok: false, stale: true, error: { code: ERROR_CODES.STALE_EPOCH, message: "请求已过期" } };
     }
     if (!res.ok) {
@@ -645,13 +679,15 @@ AppStoreContainer.prototype.updateCloudPreferences = function (patch, callOption
     });
   }
   var capturedGen = this.sessionGeneration;
+  var capturedAccountId = this.state.account.accountId;
+  var capturedEpoch = this.state.account.dataEpoch;
   var payload = Object.assign(
     { expectedVersion: this.state.preferences.version || 1 },
     patch || {}
   );
-  var opts = Object.assign({}, callOptions || {}, { dataEpoch: this.state.account.dataEpoch });
+  var opts = Object.assign({}, callOptions || {}, { dataEpoch: capturedEpoch });
   return preferencesService.updatePreferences(payload, opts).then(function (res) {
-    if (capturedGen !== self.sessionGeneration) {
+    if (!self._isScopeCurrent(capturedGen, capturedAccountId, capturedEpoch)) {
       return { ok: false, stale: true, error: { code: ERROR_CODES.STALE_EPOCH, message: "请求已过期" } };
     }
     if (res.ok) {
@@ -839,13 +875,67 @@ AppStoreContainer.prototype.resetDevicePrefs = function () {
 };
 
 AppStoreContainer.prototype.retryOutboxItem = function (sessionId, callOptions) {
+  var self = this;
   if (!this.isCloudRecordingEnabled()) {
     return Promise.resolve({
       ok: false,
       error: { code: ERROR_CODES.CONSENT_REQUIRED, message: "当前未处于有效云端会话状态。" }
     });
   }
-  return this.outbox.retryItem(sessionId, callOptions);
+  var prevStreak = (this.state.summary.streak && this.state.summary.streak.current) || 0;
+  var capturedGen = this.sessionGeneration;
+  var capturedAccountId = this.state.account.accountId;
+  var capturedEpoch = this.state.account.dataEpoch;
+  var targetItem = null;
+  var snap = this.outbox.getSnapshot();
+  if (snap && Array.isArray(snap.items)) {
+    for (var i = 0; i < snap.items.length; i++) {
+      if (snap.items[i].sessionId === sessionId) {
+        targetItem = snap.items[i];
+        break;
+      }
+    }
+  }
+  return this.outbox.retryItem(sessionId, callOptions).then(function (res) {
+    if (!self._isScopeCurrent(capturedGen, capturedAccountId, capturedEpoch)) {
+      return {
+        ok: false,
+        stale: true,
+        state: "save_failed",
+        error: { code: ERROR_CODES.STALE_EPOCH, message: "账号状态已切换，忽略过期回执。" }
+      };
+    }
+    if (res && res.ok) {
+      var day = res.day || (res.data && res.data.day) || null;
+      var duplicate = !!(res.duplicate || (res.data && res.data.duplicate));
+      var nextStreak = (self.state.summary.streak && self.state.summary.streak.current) || 0;
+      if (
+        day &&
+        day.dayKey === core.todayKey() &&
+        day.completedCount >= (day.goalGroups || 1) &&
+        nextStreak === 0
+      ) {
+        nextStreak = 1;
+        self.state.summary.streak.current = nextStreak;
+        self.state.summary.streak.longest = Math.max(self.state.summary.streak.longest || 0, nextStreak);
+        self.emit();
+      }
+      var finished = targetItem ? !!targetItem.finished : true;
+      var milestone =
+        finished && !duplicate
+          ? core.detectStreakMilestone(prevStreak, nextStreak)
+          : null;
+      return Object.assign({}, res, {
+        state: "saved_cloud",
+        day: day,
+        duplicate: duplicate,
+        prevStreak: prevStreak,
+        nextStreak: nextStreak,
+        milestone: milestone
+      });
+    }
+    return res;
+  });
 };
 
 AppStoreContainer.prototype.discardOutboxItem = function (sessionId) {
@@ -884,11 +974,20 @@ AppStoreContainer.prototype.setHistoryMasked = function (masked) {
   this.emit();
 };
 
+AppStoreContainer.prototype.setPrivacyMasked = function (masked) {
+  return this.setHistoryMasked(masked);
+};
+
 // onShow 时触发：
 // 1. 若存在离线待删除意向，先调用 account.resume 核验原身份，身份一致则优先办理 account.delete；
 // 2. 否则仅在已有同意会话时重新核验身份并补交待提交队列；未开启用户绝不调云函数。
+// 3. 若核验失败且此前处于隐私遮蔽态，清空未核验内存视图并进入错误态，避免暴露上一会话历史。
 AppStoreContainer.prototype.handleAppShow = function (callOptions) {
   var self = this;
+  if (this._verifyOnShowPromise && !callOptions) {
+    return this._verifyOnShowPromise;
+  }
+  var wasMasked = !!this.state.historyMasked;
   var pendingDel = this.state.pendingDeletion || readPendingDeletion(this.adapter);
   if (pendingDel) {
     var env = cloudEnv.resolveCloudEnv(callOptions && callOptions.envOverride);
@@ -897,7 +996,7 @@ AppStoreContainer.prototype.handleAppShow = function (callOptions) {
       this.setHistoryMasked(false);
       return Promise.resolve({ ok: false, error: env.error });
     }
-    return accountService
+    var pendingPromise = accountService
       .resumeAccount(
         { offsetMin: core.getLocalOffsetMin(), lastDataEpoch: pendingDel.dataEpoch },
         callOptions
@@ -945,7 +1044,19 @@ AppStoreContainer.prototype.handleAppShow = function (callOptions) {
             self.setHistoryMasked(false);
             return delRes;
           });
-      });
+      })
+      .then(
+        function (r) {
+          self._verifyOnShowPromise = null;
+          return r;
+        },
+        function (err) {
+          self._verifyOnShowPromise = null;
+          throw err;
+        }
+      );
+    if (!callOptions) this._verifyOnShowPromise = pendingPromise;
+    return pendingPromise;
   }
 
   var shouldResume =
@@ -958,10 +1069,34 @@ AppStoreContainer.prototype.handleAppShow = function (callOptions) {
     return Promise.resolve({ ok: true, skipped: true });
   }
 
-  return this.resumeAccount({ autoFlush: true }, callOptions).then(function (res) {
-    self.setHistoryMasked(false);
-    return res;
-  });
+  var verifyPromise = this.resumeAccount({ autoFlush: true }, callOptions)
+    .then(function (res) {
+      if (!res || !res.ok) {
+        // 核验失败时严禁解除遮罩并暴露旧会话缓存：清空未核验内存视图，转入可重试异常态
+        if (wasMasked && self.state.accountStatus === "active") {
+          self._clearAccountMemoryViews("auth_failed", (res && res.error) || null);
+        }
+      }
+      self.setHistoryMasked(false);
+      self.emit();
+      return res;
+    })
+    .then(
+      function (r) {
+        self._verifyOnShowPromise = null;
+        return r;
+      },
+      function (err) {
+        self._verifyOnShowPromise = null;
+        throw err;
+      }
+    );
+  if (!callOptions) this._verifyOnShowPromise = verifyPromise;
+  return verifyPromise;
+};
+
+AppStoreContainer.prototype.verifyOnShow = function (callOptions) {
+  return this.handleAppShow(callOptions);
 };
 
 // 显式切换账号/清空会话视图（测试与注销场景使用）。
@@ -1190,6 +1325,8 @@ module.exports = {
   resumeAccount: function (params, opts) { return getContainer().resumeAccount(params, opts); },
   submitSession: function (payload, opts) { return getContainer().submitSession(payload, opts); },
   flushOutbox: function (opts) { return getContainer().flushOutbox(opts); },
+  retryPending: function (opts) { return getContainer().retryPending(opts); },
+  refreshSummary: function (opts) { return getContainer().refreshSummary(opts); },
   retryOutboxItem: function (sid, opts) { return getContainer().retryOutboxItem(sid, opts); },
   discardOutboxItem: function (sid) { return getContainer().discardOutboxItem(sid); },
   loadMonth: function (monthKey, opts) { return getContainer().loadMonth(monthKey, opts); },
@@ -1206,6 +1343,8 @@ module.exports = {
   clearLocalCache: function () { return getContainer().clearLocalCache(); },
   discardPendingOutbox: function () { return getContainer().discardPendingOutbox(); },
   setHistoryMasked: function (masked) { return getContainer().setHistoryMasked(masked); },
+  setPrivacyMasked: function (masked) { return getContainer().setPrivacyMasked(masked); },
   handleAppShow: function (opts) { return getContainer().handleAppShow(opts); },
+  verifyOnShow: function (opts) { return getContainer().verifyOnShow(opts); },
   clearSession: function () { return getContainer().clearSession(); }
 };

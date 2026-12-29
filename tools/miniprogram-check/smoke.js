@@ -498,10 +498,14 @@ shareCheck()
     const p3Run = spawnSync(process.execPath, [path.join(__dirname, "p3-pages.js")], {
       stdio: "inherit"
     });
+    const privacyRun = spawnSync(process.execPath, [path.join(__dirname, "cloud-store-privacy.js")], {
+      stdio: "inherit"
+    });
     // Metro 的 interval 还挂着，主动退出，避免命令行挂死
     const failed =
       results.filter((r) => r.startsWith("FAIL")).length +
       (p2Run.status || 0) +
-      (p3Run.status || 0);
+      (p3Run.status || 0) +
+      (privacyRun.status || 0);
     setTimeout(() => process.exit(failed ? 1 : 0), 20);
   });
