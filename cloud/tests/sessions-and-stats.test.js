@@ -399,3 +399,152 @@ test("session.create 拒绝原型属性名及非预期类型的 planVersion/plan
 
   assert.equal(env.db.count("sessions"), 0);
 });
+
+test("account.resume 键集分页回归：超过 200 天 daily_stats 绝不使用 skip 且统计精确", async () => {
+  const { COLLECTIONS } = require("../functions/tilemoApi/src/constants");
+  const { dailyStatDocId } = require("../functions/tilemoApi/src/crypto");
+  const {
+    dayKeyFromUtcDayNumber,
+    parseDayKeyToUtcDayNumber
+  } = require("../functions/tilemoApi/src/stats");
+
+  const todayKey = "2026-12-29";
+  const todayNum = parseDayKeyToUtcDayNumber(todayKey);
+  const env = createTestEnv({ initialNowMs: Date.UTC(2026, 11, 29, 2, 0, 0) });
+  const { ctx, accountId: userId, dataEpoch } = await openAccount(env, "oid_syn_keyset_250");
+
+  // 写入 250 天 daily_stats（中间在第 10 天处留一天未达标，形成 current=10, longest=239）
+  const totalSeededDays = 250;
+  for (let i = totalSeededDays - 1; i >= 0; i -= 1) {
+    const dayKey = dayKeyFromUtcDayNumber(todayNum - i);
+    const isGap = i === 10;
+    await env.db.setDoc(COLLECTIONS.DAILY_STATS, dailyStatDocId(userId, dataEpoch, dayKey), {
+      userId,
+      dataEpoch,
+      dayKey,
+      goalGroups: 3,
+      completedCount: isGap ? 1 : 3,
+      partialCount: isGap ? 1 : 0,
+      revision: totalSeededDays - i
+    });
+  }
+
+  const dailyStatsQueries = [];
+  const origQuery = env.db.query.bind(env.db);
+  env.db.query = async (collection, options) => {
+    if (collection === COLLECTIONS.DAILY_STATS) {
+      dailyStatsQueries.push(options);
+    }
+    return origQuery(collection, options);
+  };
+
+  const resumed = await env.callApi(
+    {
+      v: 1,
+      action: "account.resume",
+      requestId: "req_keyset_resume_250",
+      data: { offsetMin: 480 }
+    },
+    ctx
+  );
+
+  assert.equal(resumed.ok, true);
+  // 250 天 / 每页 100 条 => 3 次查询（100 + 100 + 50）
+  assert.equal(dailyStatsQueries.length, 3);
+  for (let i = 0; i < dailyStatsQueries.length; i += 1) {
+    const opts = dailyStatsQueries[i];
+    assert.equal(opts.skip, undefined, "fetchAllDailyStats 不得传入 skip");
+    assert.equal(opts.limit, 100);
+    assert.deepEqual(opts.orderBy, [["dayKey", "asc"]]);
+    if (i === 0) {
+      assert.equal(opts.where.dayKey, undefined);
+    } else {
+      assert.equal(typeof opts.where.dayKey.$gt, "string");
+    }
+  }
+
+  assert.equal(resumed.data.summary.totals.totalDays, 250);
+  assert.equal(resumed.data.summary.totals.metDays, 249);
+  assert.equal(resumed.data.summary.streak.current, 10);
+  assert.equal(resumed.data.summary.streak.longest, 239);
+});
+
+test("computeStreaks 对有序、乱序、重复、跨月与晚到补缺输入返回完全一致的 { current, longest }", () => {
+  const { computeStreaks } = require("../functions/tilemoApi/src/stats");
+
+  const mk = (dayKey, completedCount = 3, goalGroups = 3) => ({
+    dayKey,
+    goalGroups,
+    completedCount,
+    partialCount: 0
+  });
+
+  // 1. 空输入 / 无达标日
+  assert.deepEqual(computeStreaks([], "2026-12-29"), { current: 0, longest: 0 });
+  assert.deepEqual(computeStreaks(null, "2026-12-29"), { current: 0, longest: 0 });
+  assert.deepEqual(computeStreaks([mk("2026-12-29", 1, 3)], "2026-12-29"), { current: 0, longest: 0 });
+
+  // 2. 跨月（含闰年 2024-02-28 ~ 2024-03-01）与今天未达标从昨天倒数
+  const leapSorted = [
+    mk("2024-02-27"),
+    mk("2024-02-28"),
+    mk("2024-02-29"),
+    mk("2024-03-01")
+  ];
+  assert.deepEqual(computeStreaks(leapSorted, "2024-03-01"), { current: 4, longest: 4 });
+  assert.deepEqual(computeStreaks(leapSorted, "2024-03-02"), { current: 4, longest: 4 });
+  assert.deepEqual(computeStreaks(leapSorted, "2024-03-03"), { current: 0, longest: 4 });
+
+  // 3. 有序 vs 乱序 vs 重复（相邻与非相邻重复）
+  const sorted = [
+    mk("2026-11-28"),
+    mk("2026-11-29"),
+    mk("2026-11-30"),
+    mk("2026-12-01"),
+    mk("2026-12-02", 1, 3), // 未达标
+    mk("2026-12-04"),
+    mk("2026-12-05")
+  ];
+  const expected = { current: 2, longest: 4 };
+  assert.deepEqual(computeStreaks(sorted, "2026-12-05"), expected);
+
+  const unsorted = [
+    mk("2026-12-05"),
+    mk("2026-11-30"),
+    mk("2026-11-28"),
+    mk("2026-12-04"),
+    mk("2026-12-01"),
+    mk("2026-11-29"),
+    mk("2026-12-02", 1, 3)
+  ];
+  assert.deepEqual(computeStreaks(unsorted, "2026-12-05"), expected);
+
+  const withAdjacentDups = [
+    mk("2026-11-28"),
+    mk("2026-11-28"),
+    mk("2026-11-29"),
+    mk("2026-11-30"),
+    mk("2026-12-01"),
+    mk("2026-12-01"),
+    mk("2026-12-04"),
+    mk("2026-12-05"),
+    mk("2026-12-05")
+  ];
+  assert.deepEqual(computeStreaks(withAdjacentDups, "2026-12-05"), expected);
+
+  const withNonAdjacentDups = [
+    mk("2026-11-28"),
+    mk("2026-11-29"),
+    mk("2026-11-30"),
+    mk("2026-12-01"),
+    mk("2026-11-29"),
+    mk("2026-12-04"),
+    mk("2026-12-05"),
+    mk("2026-12-04")
+  ];
+  assert.deepEqual(computeStreaks(withNonAdjacentDups, "2026-12-05"), expected);
+
+  // 4. 晚到补缺（12-02 与 12-03 补齐，打通 11-28 ~ 12-05 共 8 天）
+  const gapFilledUnsorted = [...sorted, mk("2026-12-03"), mk("2026-12-02", 3, 3)];
+  assert.deepEqual(computeStreaks(gapFilledUnsorted, "2026-12-05"), { current: 8, longest: 8 });
+});

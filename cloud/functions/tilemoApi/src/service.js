@@ -245,7 +245,9 @@ class TilemoService {
     });
 
     const todayKey = dayKeyFromMs(nowMs, payload.offsetMin);
-    const dailyStats = await fetchAllDailyStats(this.db, txRes.account.userId, txRes.account.dataEpoch);
+    const dailyStats = txRes.created
+      ? []
+      : await fetchAllDailyStats(this.db, txRes.account.userId, txRes.account.dataEpoch);
     const summary = buildAccountSummary(dailyStats, todayKey, txRes.pref.dailyGoalGroups);
 
     return {
@@ -266,13 +268,15 @@ class TilemoService {
     const { account } = await this._resolveIdentityAndAccount(identity);
     assertAccountAccessible(account, undefined, this.config);
 
-    const pref = await this.db.getDoc(COLLECTIONS.PREFERENCES, preferenceDocId(account.userId, account.dataEpoch));
+    const [pref, dailyStats] = await Promise.all([
+      this.db.getDoc(COLLECTIONS.PREFERENCES, preferenceDocId(account.userId, account.dataEpoch)),
+      fetchAllDailyStats(this.db, account.userId, account.dataEpoch)
+    ]);
     if (!pref) {
       throw new ApiError(ERROR_CODES.TEMPORARY, "账户偏好缺失，请稍后重试");
     }
 
     const todayKey = dayKeyFromMs(nowMs, payload.offsetMin);
-    const dailyStats = await fetchAllDailyStats(this.db, account.userId, account.dataEpoch);
     const summary = buildAccountSummary(dailyStats, todayKey, pref.dailyGoalGroups);
 
     return {
