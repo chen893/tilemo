@@ -12,7 +12,7 @@
   padding: 28rpx 32rpx;
   border-radius: 28rpx;
   border: 2rpx solid var(--rule);
-  background: var(--paper-soft);
+  background: var(--card);
 }
 
 .guide-title {
@@ -31,7 +31,7 @@
 .plan {
   border-radius: 36rpx;
   border: 2rpx solid var(--rule);
-  background: var(--paper-soft);
+  background: var(--card);
   padding: 40rpx;
   margin-bottom: 28rpx;
   transition: transform 0.12s ease, opacity 0.12s ease;

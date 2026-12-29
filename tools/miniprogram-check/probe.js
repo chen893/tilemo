@@ -147,22 +147,49 @@ probe("设备偏好重置与缓存清理不破坏云端状态", async () => {
   results.push("     重置后 sound=true theme=system，云端 dailyGoalGroups=5 保留");
 });
 
-// G. 记录页：翻到未来月、点空日
-probe("记录页未来月与空日", async () => {
-  const { device } = await createActiveProbeDevice("probe_g", "openid_probe_g", 3);
+// G. 记录页：未来月边界拦截、切上月引导、点空日与回到今天
+probe("记录页未来月边界、空日与回到今天", async () => {
+  const { bridge, device } = await createActiveProbeDevice("probe_g", "openid_probe_g", 3);
   const inst = device.makePage("pages/history/history.js", () =>
     device.makeComponent("components/player/player.js")
   );
   inst.onLoad();
   inst.onShow();
+  const initialLabel = inst.data.cursorLabel;
+  assert.equal(inst.data.isCurrentMonth, true, "默认应处于当前月");
+  assert.equal(inst.data.showJumpToday, false, "当前月选中今天时不应显示回到今天");
+  const logsBeforeNext = bridge.logs.length;
   inst.onNextMonth();
-  inst.onNextMonth();
+  assert.equal(inst.data.cursorLabel, initialLabel, "当前月点击下月不得翻入未来月份");
+  assert.equal(bridge.logs.length, logsBeforeNext, "当前月点击下月不得触发额外云端请求");
+
+  const logsBeforePrev = bridge.logs.length;
+  inst.onPrevMonth();
+  assert.notEqual(inst.data.cursorLabel, initialLabel, "点击上月应切换到上一月");
+  assert.equal(inst.data.isCurrentMonth, false, "切到上月后 isCurrentMonth 应为 false");
+  assert.equal(inst.data.showJumpToday, true, "切到上月后应显示回到今天按钮");
+  assert.equal(inst.data.detail, null, "切月后 detail 置空以展示月度引导卡");
+  assert.equal(inst.data.monthActiveDays, 0, "空月有记录天数应为 0");
+  const prevNewLogs = bridge.logs.slice(logsBeforePrev);
+  assert.equal(
+    prevNewLogs.some((entry) => entry && entry.action === "history.day"),
+    false,
+    "切月不得额外触发 history.day 云端请求"
+  );
+
   const cells = inst.data.cells || [];
   const firstReal = cells.find((c) => !c.empty);
   inst.onTapDay({ currentTarget: { dataset: { key: firstReal.key } } });
-  assert.ok(inst.data.detail, "未来月点日期应有 detail");
-  assert.equal(inst.data.detail.count, 0, "未来月不应有记录");
+  assert.ok(inst.data.detail, "历史月点日期应有 detail");
+  assert.equal(inst.data.detail.count, 0, "空日不应有记录");
   assert.equal(inst.data.showGoTrain, false, "非今天不应出现「去训练」入口");
+
+  inst.onJumpToday();
+  assert.equal(inst.data.cursorLabel, initialLabel, "点击回到今天应返回当前月");
+  assert.equal(inst.data.isCurrentMonth, true, "回到今天后 isCurrentMonth 应为 true");
+  assert.equal(inst.data.selectedKey, device.core.todayKey(), "回到今天后应选中今日");
+  assert.equal(inst.data.showJumpToday, false, "回到今天后应隐藏回到今天按钮");
+  assert.ok(inst.data.detail, "回到今天后应展示今日明细");
   inst.onUnload();
 });
 
