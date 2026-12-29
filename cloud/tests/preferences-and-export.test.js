@@ -479,3 +479,43 @@ test("CloudBaseDb._buildWhere 正确转换复合 $or 条件", () => {
     $or: [{ revision: { $gt: 1 } }, { revision: 1, sessionId: { $gt: "a" } }]
   });
 });
+
+test("preferences.update 拒绝原型属性名及非字符串 defaultPlanId", async () => {
+  const env = createTestEnv({ initialNowMs: Date.UTC(2026, 11, 29, 3, 0, 0) });
+  const ctx = makeWxContext("oid_syn_proto_pref");
+
+  const opened = await env.callApi(
+    {
+      v: 1,
+      action: "account.open",
+      requestId: "req_proto_pref_open",
+      data: { consentVersion: "2026-12-v1", consented: true, offsetMin: 480 }
+    },
+    ctx
+  );
+  assert.equal(opened.ok, true);
+  const { dataEpoch } = opened.data;
+
+  for (const [idx, badPlanId] of ["toString", "constructor", ["plan_beginner"]].entries()) {
+    const res = await env.callApi(
+      {
+        v: 1,
+        action: "preferences.update",
+        requestId: `req_pref_proto_${idx + 1}`,
+        dataEpoch,
+        data: { expectedVersion: 1, defaultPlanId: badPlanId }
+      },
+      ctx
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.error.code, "INVALID_INPUT");
+  }
+
+  const resumed = await env.callApi(
+    { v: 1, action: "account.resume", requestId: "req_proto_pref_resume", data: { offsetMin: 480 } },
+    ctx
+  );
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.data.preferences.defaultPlanId, "plan_beginner");
+  assert.equal(resumed.data.preferences.version, 1);
+});

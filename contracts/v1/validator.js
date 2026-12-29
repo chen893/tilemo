@@ -16,6 +16,10 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function isIntInRange(v, min, max) {
   return Number.isInteger(v) && v >= min && v <= max;
 }
@@ -100,7 +104,7 @@ function validateActionRequest(action, data) {
       if (typeof data.sessionId !== "string" || data.sessionId.length < 4 || data.sessionId.length > 128 || !ID_RE.test(data.sessionId)) {
         errors.push("sessionId 非法");
       }
-      if (data.planVersion !== 1 || !planTable[data.planId]) {
+      if (data.planVersion !== 1 || typeof data.planId !== "string" || !hasOwn(planTable, data.planId)) {
         errors.push("方案或方案版本非法");
       } else {
         const totalReps = planTable[data.planId].totalReps;
@@ -158,7 +162,7 @@ function validateActionRequest(action, data) {
       if (data.dailyGoalGroups !== undefined && !isIntInRange(data.dailyGoalGroups, limits.dailyGoalMin, limits.dailyGoalMax)) {
         errors.push("dailyGoalGroups 越界");
       }
-      if (data.defaultPlanId !== undefined && !planTable[data.defaultPlanId]) {
+      if (data.defaultPlanId !== undefined && (typeof data.defaultPlanId !== "string" || !hasOwn(planTable, data.defaultPlanId))) {
         errors.push("defaultPlanId 非法");
       }
       break;

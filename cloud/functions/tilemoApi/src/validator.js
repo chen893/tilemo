@@ -44,6 +44,24 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+function hasOwn(obj, key) {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function getPlanTable(planVersion) {
+  if (!Number.isInteger(planVersion) || !hasOwn(PLANS_BY_VERSION, planVersion)) {
+    return null;
+  }
+  return PLANS_BY_VERSION[planVersion];
+}
+
+function getPlan(planTable, planId) {
+  if (!planTable || typeof planId !== "string" || !hasOwn(planTable, planId)) {
+    return null;
+  }
+  return planTable[planId];
+}
+
 function assertAllowedKeys(obj, allowed, label) {
   const allowedSet = new Set(allowed);
   for (const key of Object.keys(obj)) {
@@ -196,11 +214,11 @@ function validateActionPayload(action, data, options) {
       ) {
         throw new ApiError(ERROR_CODES.INVALID_INPUT, "sessionId 格式无效");
       }
-      const planTable = PLANS_BY_VERSION[data.planVersion];
+      const planTable = getPlanTable(data.planVersion);
       if (!planTable) {
         throw new ApiError(ERROR_CODES.INVALID_INPUT, "不支持的方案版本");
       }
-      const plan = planTable[data.planId];
+      const plan = getPlan(planTable, data.planId);
       if (!plan) {
         throw new ApiError(ERROR_CODES.INVALID_INPUT, "不支持的训练方案");
       }
@@ -285,7 +303,7 @@ function validateActionPayload(action, data, options) {
         out.dailyGoalGroups = data.dailyGoalGroups;
       }
       if (data.defaultPlanId !== undefined) {
-        if (!PLANS_BY_VERSION[1][data.defaultPlanId]) {
+        if (!getPlan(PLANS_BY_VERSION[1], data.defaultPlanId)) {
           throw new ApiError(ERROR_CODES.INVALID_INPUT, "defaultPlanId 不是有效的内置方案");
         }
         out.defaultPlanId = data.defaultPlanId;

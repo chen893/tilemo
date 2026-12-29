@@ -82,16 +82,20 @@ const LIMITS = Object.freeze({
   minEndedAtMs: 1577836800000
 });
 
-const PLANS_V1 = Object.freeze({
-  plan_beginner: Object.freeze({ planId: "plan_beginner", planVersion: 1, name: "入门", totalReps: 10 }),
-  plan_steady: Object.freeze({ planId: "plan_steady", planVersion: 1, name: "巩固", totalReps: 12 }),
-  plan_advanced: Object.freeze({ planId: "plan_advanced", planVersion: 1, name: "进阶", totalReps: 15 }),
-  plan_quick: Object.freeze({ planId: "plan_quick", planVersion: 1, name: "快速一组", totalReps: 8 })
-});
+const PLANS_V1 = Object.freeze(
+  Object.assign(Object.create(null), {
+    plan_beginner: Object.freeze({ planId: "plan_beginner", planVersion: 1, name: "入门", totalReps: 10 }),
+    plan_steady: Object.freeze({ planId: "plan_steady", planVersion: 1, name: "巩固", totalReps: 12 }),
+    plan_advanced: Object.freeze({ planId: "plan_advanced", planVersion: 1, name: "进阶", totalReps: 15 }),
+    plan_quick: Object.freeze({ planId: "plan_quick", planVersion: 1, name: "快速一组", totalReps: 8 })
+  })
+);
 
-const PLANS_BY_VERSION = Object.freeze({
-  1: PLANS_V1
-});
+const PLANS_BY_VERSION = Object.freeze(
+  Object.assign(Object.create(null), {
+    1: PLANS_V1
+  })
+);
 
 module.exports = {
   PROTOCOL_VERSION,
