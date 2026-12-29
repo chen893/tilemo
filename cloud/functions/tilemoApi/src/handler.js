@@ -29,6 +29,7 @@ function createHandler({ db, config, logger, nowFn }) {
         nowMs: now(),
         config
       });
+      service.assertDegradationAllowed(envelope.action);
 
       let data;
       switch (envelope.action) {

@@ -124,11 +124,40 @@ function assertAccountAccessible(account, expectedEpoch, config) {
   }
 }
 
+const WRITE_ACTIONS = new Set(["account.open", "session.create", "preferences.update"]);
+const READ_AND_EXPORT_ACTIONS = new Set(["account.resume", "history.month", "history.day", "data.export"]);
+
+function assertDegradationAllowed(action, config) {
+  const cfg = config || {};
+  if (cfg.writesDisabled && WRITE_ACTIONS.has(action)) {
+    throw new ApiError(ERROR_CODES.TEMPORARY, "系统维护中，当前已暂停写入，只读查询与账户删除仍可正常使用", {
+      retryAfterMs: 30000,
+      details: {
+        degraded: "writes_disabled",
+        action
+      }
+    });
+  }
+  if (cfg.readsAndExportDisabled && READ_AND_EXPORT_ACTIONS.has(action)) {
+    throw new ApiError(ERROR_CODES.TEMPORARY, "系统正在应急隔离维护，已暂停读取与导出，请稍后重试", {
+      retryAfterMs: 60000,
+      details: {
+        degraded: "reads_and_export_disabled",
+        action
+      }
+    });
+  }
+}
+
 class TilemoService {
   constructor({ db, config, nowFn }) {
     this.db = db;
     this.config = config;
     this.now = typeof nowFn === "function" ? nowFn : () => Date.now();
+  }
+
+  assertDegradationAllowed(action) {
+    assertDegradationAllowed(action, this.config);
   }
 
   async _resolveIdentityAndAccount(identity) {
@@ -142,6 +171,7 @@ class TilemoService {
   }
 
   async accountOpen(identity, payload) {
+    this.assertDegradationAllowed("account.open");
     const nowMs = this.now();
     const idDocId = identityDocId(identity.provider, identity.appId, identity.subject);
 
@@ -228,6 +258,7 @@ class TilemoService {
   }
 
   async accountResume(identity, payload) {
+    this.assertDegradationAllowed("account.resume");
     const nowMs = this.now();
     const { account } = await this._resolveIdentityAndAccount(identity);
     assertAccountAccessible(account, undefined, this.config);
@@ -254,6 +285,7 @@ class TilemoService {
   }
 
   async sessionCreate(identity, dataEpoch, payload) {
+    this.assertDegradationAllowed("session.create");
     const nowMs = this.now();
     const idDocId = identityDocId(identity.provider, identity.appId, identity.subject);
     const dayKey = dayKeyFromMs(payload.endedAtMs, payload.offsetMin);
@@ -345,6 +377,7 @@ class TilemoService {
   }
 
   async preferencesUpdate(identity, dataEpoch, payload) {
+    this.assertDegradationAllowed("preferences.update");
     const nowMs = this.now();
     const idDocId = identityDocId(identity.provider, identity.appId, identity.subject);
 
@@ -393,6 +426,7 @@ class TilemoService {
   }
 
   async historyMonth(identity, dataEpoch, payload) {
+    this.assertDegradationAllowed("history.month");
     const { account } = await this._resolveIdentityAndAccount(identity);
     assertAccountAccessible(account, dataEpoch, this.config);
 
@@ -417,6 +451,7 @@ class TilemoService {
   }
 
   async historyDay(identity, dataEpoch, payload) {
+    this.assertDegradationAllowed("history.day");
     const { account } = await this._resolveIdentityAndAccount(identity);
     assertAccountAccessible(account, dataEpoch, this.config);
 
@@ -494,6 +529,7 @@ class TilemoService {
   }
 
   async dataExport(identity, dataEpoch, payload) {
+    this.assertDegradationAllowed("data.export");
     const { account } = await this._resolveIdentityAndAccount(identity);
     assertAccountAccessible(account, dataEpoch, this.config);
 

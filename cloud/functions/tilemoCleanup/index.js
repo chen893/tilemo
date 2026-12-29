@@ -5,7 +5,11 @@
  * 严禁小程序客户端直接调用，仅允许定时触发器或受限内部运维调用。
  */
 
-const { createCleanupRunner } = require("./src/cleanup");
+const {
+  createCleanupRunner,
+  rebuildDailyStats,
+  replayDeletionManifest
+} = require("./src/cleanup");
 
 class CloudBaseCleanupDb {
   constructor(db) {
@@ -27,6 +31,18 @@ class CloudBaseCleanupDb {
       }
     }
     return out;
+  }
+
+  async getDoc(collection, id) {
+    try {
+      const res = await this.db.collection(collection).doc(id).get();
+      return res && res.data ? res.data : null;
+    } catch (err) {
+      if (err && /not exist|does not exist|cannot find/i.test(String(err.message || err.errMsg || ""))) {
+        return null;
+      }
+      throw err;
+    }
   }
 
   async setDoc(collection, id, data) {
@@ -52,9 +68,56 @@ class CloudBaseCleanupDb {
     for (const [field, dir] of opts.orderBy || []) {
       q = q.orderBy(field, dir === "desc" ? "desc" : "asc");
     }
+    if (opts.skip) q = q.skip(opts.skip);
     if (opts.limit) q = q.limit(opts.limit);
     const res = await q.get();
     return (res && res.data) || [];
+  }
+
+  async runTransaction(fn) {
+    const transaction = await this.db.startTransaction();
+    const tx = {
+      getDoc: async (collection, id) => {
+        try {
+          const res = await transaction.collection(collection).doc(id).get();
+          return res && res.data ? res.data : null;
+        } catch (err) {
+          if (err && /not exist|does not exist|cannot find/i.test(String(err.message || err.errMsg || ""))) {
+            return null;
+          }
+          throw err;
+        }
+      },
+      setDoc: async (collection, id, data) => {
+        const payload = Object.assign({}, data);
+        delete payload._id;
+        await transaction.collection(collection).doc(id).set({ data: payload });
+        return Object.assign({ _id: id }, payload);
+      },
+      deleteDoc: async (collection, id) => {
+        try {
+          await transaction.collection(collection).doc(id).remove();
+        } catch (err) {
+          if (err && /not exist|does not exist|cannot find/i.test(String(err.message || err.errMsg || ""))) {
+            return;
+          }
+          throw err;
+        }
+      }
+    };
+
+    try {
+      const result = await fn(tx);
+      await transaction.commit();
+      return result;
+    } catch (err) {
+      try {
+        await transaction.rollback();
+      } catch (_rollbackErr) {
+        // 回滚异常不掩盖原始错误
+      }
+      throw err;
+    }
   }
 }
 
@@ -84,3 +147,5 @@ exports.main = async (event) => {
 };
 
 exports.createCleanupRunner = createCleanupRunner;
+exports.rebuildDailyStats = rebuildDailyStats;
+exports.replayDeletionManifest = replayDeletionManifest;

@@ -71,9 +71,13 @@ test("云数据库 6 个集合结构、安全规则与配置样板符合安全�
     assert.equal(securityRules.rules[name].write, false, `${name} 必须禁止客户端直写`);
   }
 
-  // 配置样板检查：分页默认 30、上限 100，不含真实密钥
+  // 配置样板检查：分页默认 30、上限 100，降级开关默认关闭，不含真实密钥
   assert.equal(configExample.storageNamespace, "tilemo:wx:v1");
   assert.equal(configExample.pagination.defaultLimit, 30);
   assert.equal(configExample.pagination.maxLimit, 100);
+  assert.equal(configExample.degradation.writesDisabled, false);
+  assert.equal(configExample.degradation.readsAndExportDisabled, false);
+  assert.equal(configExample.degradation.writesDisabledEnvVar, "TILEMO_WRITES_DISABLED");
+  assert.equal(configExample.degradation.readsAndExportDisabledEnvVar, "TILEMO_READS_AND_EXPORT_DISABLED");
   assert.ok(!JSON.stringify(configExample).includes("appsecret"), "配置样板不得含真实密钥");
 });

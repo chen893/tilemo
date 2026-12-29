@@ -145,12 +145,331 @@ async function processSingleDeletionJob(db, job, options) {
   }
 }
 
+const DEFAULT_GOAL_GROUPS = 3;
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function createOpsError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+async function queryAllByFilter(db, collection, where, batchSize) {
+  const pageSize = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : 50;
+  const all = [];
+  let skip = 0;
+  while (true) {
+    const docs = await db.query(collection, {
+      where,
+      skip,
+      limit: pageSize
+    });
+    if (!docs || docs.length === 0) break;
+    all.push(...docs);
+    if (docs.length < pageSize) break;
+    skip += pageSize;
+  }
+  return all;
+}
+
+/**
+ * 仅服务端受限运维能力：按 sessions 明细重建指定 (userId, dataEpoch) 的 daily_stats。
+ * - 严格保留原有 daily_stats.goalGroups 快照，绝不用当前偏好覆盖历史日目标；
+ * - 在事务内再次校验 accounts.revision 未发生变化，防止覆盖并发新写入。
+ */
+async function rebuildDailyStats({ db, userId, dataEpoch, dayKey, batchSize }, triggerContext) {
+  assertInternalCaller(triggerContext);
+
+  if (!db || typeof db.runTransaction !== "function" || typeof db.getDoc !== "function") {
+    throw createOpsError("INVALID_INPUT", "重建汇总需要支持事务与单文档读取的仓储实例");
+  }
+  if (!userId || typeof userId !== "string" || !dataEpoch || typeof dataEpoch !== "string") {
+    throw createOpsError("INVALID_INPUT", "缺少有效的 userId 或 dataEpoch");
+  }
+  if (dayKey !== undefined && (typeof dayKey !== "string" || !DAY_KEY_RE.test(dayKey))) {
+    throw createOpsError("INVALID_INPUT", "dayKey 格式须为 YYYY-MM-DD");
+  }
+
+  const accDocId = `acc:${userId}`;
+  const account = await db.getDoc(COLLECTIONS.ACCOUNTS, accDocId);
+  if (!account) {
+    throw createOpsError("NOT_FOUND", "目标账户不存在");
+  }
+  if (account.dataEpoch !== dataEpoch) {
+    throw createOpsError("STALE_EPOCH", "目标 dataEpoch 与账户当前代次不一致");
+  }
+  if (account.status === "deleting") {
+    throw createOpsError("ACCOUNT_DELETING", "账户处于删除冻结状态，拒绝重建汇总");
+  }
+
+  const expectedRevision = account.revision;
+  const pref = await db.getDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
+  const fallbackGoalGroups =
+    pref && Number.isInteger(pref.dailyGoalGroups) && pref.dailyGoalGroups >= 1 && pref.dailyGoalGroups <= 8
+      ? pref.dailyGoalGroups
+      : DEFAULT_GOAL_GROUPS;
+
+  const filter = dayKey ? { userId, dataEpoch, dayKey } : { userId, dataEpoch };
+  const sessions = await queryAllByFilter(db, COLLECTIONS.SESSIONS, filter, batchSize);
+  const existingStats = await queryAllByFilter(db, COLLECTIONS.DAILY_STATS, filter, batchSize);
+
+  const existingByDay = new Map();
+  for (const stat of existingStats) {
+    existingByDay.set(stat.dayKey, stat);
+  }
+
+  // 按 sessions 明细聚合每日完成数与部分训练数
+  const aggregated = new Map();
+  for (const ses of sessions) {
+    if (!ses || !ses.dayKey) continue;
+    let entry = aggregated.get(ses.dayKey);
+    if (!entry) {
+      entry = { completedCount: 0, partialCount: 0 };
+      aggregated.set(ses.dayKey, entry);
+    }
+    if (ses.finished) {
+      entry.completedCount += 1;
+    } else {
+      entry.partialCount += 1;
+    }
+  }
+
+  const orphanDayKeys = [];
+  for (const stat of existingStats) {
+    if (!aggregated.has(stat.dayKey)) {
+      orphanDayKeys.push(stat.dayKey);
+    }
+  }
+
+  const rebuiltDays = [];
+  await db.runTransaction(async (tx) => {
+    const txAccount = await tx.getDoc(COLLECTIONS.ACCOUNTS, accDocId);
+    if (!txAccount || txAccount.dataEpoch !== dataEpoch || txAccount.status === "deleting") {
+      throw createOpsError("ACCOUNT_STATE_CHANGED", "账户状态在重建期间发生变化，已中止写入");
+    }
+    if (txAccount.revision !== expectedRevision) {
+      throw createOpsError(
+        "REVISION_CONFLICT",
+        "账户 revision 在重建期间发生变化，已中止写入以防止覆盖并发新写入"
+      );
+    }
+
+    const sortedDayKeys = Array.from(aggregated.keys()).sort();
+    for (const dk of sortedDayKeys) {
+      const counts = aggregated.get(dk);
+      const dayDocId = `day:${userId}:${dataEpoch}:${dk}`;
+      const txExistingDay = await tx.getDoc(COLLECTIONS.DAILY_STATS, dayDocId);
+      const snapshotSource = txExistingDay || existingByDay.get(dk);
+      const preservedGoalGroups =
+        snapshotSource && Number.isInteger(snapshotSource.goalGroups) && snapshotSource.goalGroups >= 1
+          ? snapshotSource.goalGroups
+          : fallbackGoalGroups;
+
+      const rebuiltDoc = {
+        userId,
+        dataEpoch,
+        dayKey: dk,
+        goalGroups: preservedGoalGroups,
+        completedCount: counts.completedCount,
+        partialCount: counts.partialCount,
+        revision: expectedRevision
+      };
+      await tx.setDoc(COLLECTIONS.DAILY_STATS, dayDocId, rebuiltDoc);
+      rebuiltDays.push({
+        dayKey: dk,
+        goalGroups: preservedGoalGroups,
+        completedCount: counts.completedCount,
+        partialCount: counts.partialCount,
+        revision: expectedRevision
+      });
+    }
+
+    for (const orphanDk of orphanDayKeys) {
+      await tx.deleteDoc(COLLECTIONS.DAILY_STATS, `day:${userId}:${dataEpoch}:${orphanDk}`);
+    }
+  });
+
+  return {
+    ok: true,
+    operation: "rebuildDailyStats",
+    userId,
+    dataEpoch,
+    checkedRevision: expectedRevision,
+    rebuiltCount: rebuiltDays.length,
+    removedOrphanCount: orphanDayKeys.length,
+    days: rebuiltDays
+  };
+}
+
+/**
+ * 仅服务端受限运维能力：隔离环境备份恢复后重放有效删除清单（T13）。
+ * - 汇总外部传入的 deletion_jobs 清单（manifest）与库内现存 deletion_jobs；
+ * - 对每个待重放的 (userId, dataEpoch) 幂等清理 sessions / daily_stats / preferences / identities / accounts；
+ * - 确保已删除账户绝不会因备份回滚而“复活”，且不影响其他有效用户数据。
+ */
+async function replayDeletionManifest({ db, manifest, batchSize, nowFn }, triggerContext) {
+  assertInternalCaller(triggerContext);
+
+  const now = typeof nowFn === "function" ? nowFn : () => Date.now();
+  const limitBatch = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : 50;
+
+  if (manifest !== undefined && !Array.isArray(manifest)) {
+    throw createOpsError("INVALID_INPUT", "manifest 必须为删除任务数组");
+  }
+
+  const targetMap = new Map();
+  const registerTarget = (job) => {
+    if (!job || typeof job !== "object") return;
+    if (!job.userId || typeof job.userId !== "string" || !job.dataEpoch || typeof job.dataEpoch !== "string") {
+      return;
+    }
+    const key = `${job.userId}::${job.dataEpoch}`;
+    if (!targetMap.has(key)) {
+      targetMap.set(key, job);
+    }
+  };
+
+  // 1. 注册外部备份恢复清单中的有效删除任务
+  for (const item of manifest || []) {
+    registerTarget(item);
+  }
+
+  // 2. 扫描库内现存所有 deletion_jobs（含 pending/running/retry_needed/completed）
+  const dbJobs = await queryAllByFilter(
+    db,
+    COLLECTIONS.DELETION_JOBS,
+    {
+      state: {
+        $in: [
+          DELETION_STATE.PENDING,
+          DELETION_STATE.RUNNING,
+          DELETION_STATE.RETRY_NEEDED,
+          DELETION_STATE.COMPLETED
+        ]
+      }
+    },
+    limitBatch
+  );
+  for (const job of dbJobs) {
+    registerTarget(job);
+  }
+
+  const results = [];
+  for (const job of targetMap.values()) {
+    const { userId, dataEpoch } = job;
+    const jobDocId = job._id || `deljob:${userId}:${dataEpoch}`;
+
+    const removedSessions = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.SESSIONS,
+      { userId, dataEpoch },
+      limitBatch
+    );
+    const removedDailyStats = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.DAILY_STATS,
+      { userId, dataEpoch },
+      limitBatch
+    );
+    const removedPrefs = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.PREFERENCES,
+      { userId, dataEpoch },
+      limitBatch
+    );
+    await db.deleteDoc(COLLECTIONS.PREFERENCES, `pref:${userId}:${dataEpoch}`);
+
+    const removedIdentities = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.IDENTITIES,
+      { userId },
+      limitBatch
+    );
+
+    const removedAccounts = await deleteCollectionByFilterInBatches(
+      db,
+      COLLECTIONS.ACCOUNTS,
+      { userId },
+      limitBatch
+    );
+    await db.deleteDoc(COLLECTIONS.ACCOUNTS, `acc:${userId}`);
+
+    const nowMs = now();
+    const existingProgress = job.progress || {};
+    const finalJob = Object.assign({}, job, {
+      _id: jobDocId,
+      jobId: job.jobId || `replay_${userId}_${dataEpoch}`,
+      userId,
+      dataEpoch,
+      state: DELETION_STATE.COMPLETED,
+      progress: {
+        sessionsDeleted: (existingProgress.sessionsDeleted || 0) + removedSessions,
+        dailyStatsDeleted: (existingProgress.dailyStatsDeleted || 0) + removedDailyStats,
+        preferencesDeleted: true,
+        identityDeleted: true,
+        accountDeleted: true
+      },
+      replayedAt: nowMs,
+      updatedAt: nowMs,
+      requestedAt: job.requestedAt || nowMs,
+      expiresAt: job.expiresAt || nowMs + 604800000
+    });
+    await db.setDoc(COLLECTIONS.DELETION_JOBS, jobDocId, finalJob);
+
+    results.push({
+      jobId: finalJob.jobId,
+      userId,
+      dataEpoch,
+      state: finalJob.state,
+      removed: {
+        sessions: removedSessions,
+        dailyStats: removedDailyStats,
+        preferences: removedPrefs,
+        identities: removedIdentities,
+        accounts: removedAccounts
+      }
+    });
+  }
+
+  return {
+    ok: true,
+    operation: "replayDeletionManifest",
+    replayedCount: results.length,
+    results
+  };
+}
+
 function createCleanupRunner({ db, batchSize, nowFn }) {
   const now = typeof nowFn === "function" ? nowFn : () => Date.now();
   const limitBatch = Number.isInteger(batchSize) && batchSize > 0 ? batchSize : 50;
 
   return async function runCleanup(event, triggerContext) {
     assertInternalCaller(triggerContext);
+
+    if (event && event.operation === "rebuildDailyStats") {
+      return rebuildDailyStats(
+        {
+          db,
+          userId: event.userId,
+          dataEpoch: event.dataEpoch,
+          dayKey: event.dayKey,
+          batchSize: limitBatch
+        },
+        triggerContext
+      );
+    }
+
+    if (event && event.operation === "replayDeletionManifest") {
+      return replayDeletionManifest(
+        {
+          db,
+          manifest: event.manifest,
+          batchSize: limitBatch,
+          nowFn: now
+        },
+        triggerContext
+      );
+    }
 
     const maxJobs = event && Number.isInteger(event.maxJobs) && event.maxJobs > 0 ? event.maxJobs : 20;
     const jobs = await db.query(COLLECTIONS.DELETION_JOBS, {
@@ -200,5 +519,7 @@ function createCleanupRunner({ db, batchSize, nowFn }) {
 
 module.exports = {
   assertInternalCaller,
+  rebuildDailyStats,
+  replayDeletionManifest,
   createCleanupRunner
 };

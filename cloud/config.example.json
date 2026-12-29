@@ -16,6 +16,13 @@
   "transaction": {
     "maxRetries": 4
   },
+  "degradation": {
+    "writesDisabled": false,
+    "readsAndExportDisabled": false,
+    "writesDisabledEnvVar": "TILEMO_WRITES_DISABLED",
+    "readsAndExportDisabledEnvVar": "TILEMO_READS_AND_EXPORT_DISABLED",
+    "note": "故障降级应急开关：writesDisabled 暂停写入但保留只读查询与独立删除通道；readsAndExportDisabled 用于极端串号应急隔离，同时暂停受影响的读取与导出"
+  },
   "signing": {
     "hmacSecretEnvVar": "TILEMO_TOKEN_HMAC_SECRET",
     "note": "部署时通过云函数环境变量注入高熵随机字符串，严禁写入代码仓库或小程序包"

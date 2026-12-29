@@ -36,7 +36,9 @@ function createTestEnv(options) {
       maxFutureSkewMs: 300000,
       txMaxRetries: 4,
       deletionReceiptTtlMs: 604800000,
-      tokenHmacSecret: TEST_HMAC_SECRET
+      tokenHmacSecret: TEST_HMAC_SECRET,
+      writesDisabled: false,
+      readsAndExportDisabled: false
     },
     opts.config || {}
   );

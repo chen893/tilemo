@@ -17,6 +17,15 @@ function parseIntOr(raw, fallback) {
   return Number.isInteger(n) && n > 0 ? n : fallback;
 }
 
+function parseBool(raw, fallback) {
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw !== "string") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "true" || normalized === "1" || normalized === "yes") return true;
+  if (normalized === "false" || normalized === "0" || normalized === "no") return false;
+  return fallback;
+}
+
 function loadConfig(overrides) {
   const env = process.env || {};
   const base = {
@@ -27,7 +36,9 @@ function loadConfig(overrides) {
     maxFutureSkewMs: parseIntOr(env.TILEMO_MAX_FUTURE_SKEW_MS, 300000),
     txMaxRetries: parseIntOr(env.TILEMO_TX_MAX_RETRIES, 4),
     deletionReceiptTtlMs: parseIntOr(env.TILEMO_DELETION_RECEIPT_TTL_MS, 604800000),
-    tokenHmacSecret: env.TILEMO_TOKEN_HMAC_SECRET || ""
+    tokenHmacSecret: env.TILEMO_TOKEN_HMAC_SECRET || "",
+    writesDisabled: parseBool(env.TILEMO_WRITES_DISABLED, false),
+    readsAndExportDisabled: parseBool(env.TILEMO_READS_AND_EXPORT_DISABLED, false)
   };
   return Object.assign({}, base, overrides || {});
 }
