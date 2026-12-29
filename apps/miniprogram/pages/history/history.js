@@ -15,6 +15,29 @@ function formatMonthKey(y, m) {
   return y + "-" + core.pad2(m + 1);
 }
 
+function parseDayKeyYearMonth(dayKey) {
+  var parts = String(dayKey || "").split("-");
+  return {
+    y: Number(parts[0]),
+    m: Number(parts[1]) - 1
+  };
+}
+
+function isCurrentOrFutureMonth(cursor, ref) {
+  var cy;
+  var cm;
+  if (typeof ref === "string") {
+    var parsed = parseDayKeyYearMonth(ref);
+    cy = parsed.y;
+    cm = parsed.m;
+  } else {
+    var d = ref || new Date();
+    cy = d.getFullYear();
+    cm = d.getMonth();
+  }
+  return cursor.y > cy || (cursor.y === cy && cursor.m >= cm);
+}
+
 function outboxStatusLabel(status) {
   if (status === "submitting") return "提交中…";
   if (status === "blocked_conflict") return "冲突待处理";
@@ -33,6 +56,9 @@ Page({
     totalDays: 0,
     totalSessions: 0,
     cursorLabel: "",
+    isCurrentMonth: true,
+    showJumpToday: false,
+    monthActiveDays: 0,
     dow: DOW,
     cells: [],
     selectedKey: "",
@@ -50,11 +76,12 @@ Page({
   onLoad: function () {
     var self = this;
     this.store = appStore.getStore();
-    var now = new Date();
-    this.cursor = { y: now.getFullYear(), m: now.getMonth() };
+    var todayStr = core.todayKey();
+    this.cursor = parseDayKeyYearMonth(todayStr);
     this.lastGoodCells = [];
     this.lastGoodDetail = null;
-    this.setData({ selectedKey: core.todayKey() });
+    this._dayReqSeq = 0;
+    this.setData({ selectedKey: todayStr });
     var s = this.store.getSettings();
     this.setData(theme.apply(s.theme));
     this.unwatch = theme.watch(function () {
@@ -135,8 +162,13 @@ Page({
     var cursor = loadMore && cached ? cached.nextCursor : undefined;
     if (loadMore && !cursor) return Promise.resolve({ ok: true, done: true });
 
+    var reqSeq = (this._dayReqSeq || 0) + 1;
+    this._dayReqSeq = reqSeq;
     this.setData({ dayLoading: true, dayError: "" });
     return appStore.loadDay(dayKey, cursor ? { cursor: cursor } : {}).then(function (res) {
+      if (reqSeq !== self._dayReqSeq || dayKey !== self.data.selectedKey) {
+        return res;
+      }
       if (res && res.ok) {
         self.setData({ dayLoading: false, dayError: "" });
         self.renderFromState(appStore.getState());
@@ -197,6 +229,9 @@ Page({
     var firstDay = new Date(y, m, 1).getDay();
     var daysInMonth = new Date(y, m + 1, 0).getDate();
     var todayStr = core.todayKey();
+    var isCurrentMonth = isCurrentOrFutureMonth(this.cursor, todayStr);
+    var showJumpToday = !isCurrentMonth || this.data.selectedKey !== todayStr;
+    var monthActiveDays = 0;
     var cells = [];
     var i;
 
@@ -212,6 +247,9 @@ Page({
         entry && entry.sessions && entry.sessions.length
           ? entry.sessions.length
           : doneCount + partialCount;
+      if (doneCount > 0 || partialCount > 0 || totalCount > 0) {
+        monthActiveDays += 1;
+      }
       // 热力图中仅有部分训练标「练过」，不标达标（level 固定为 1）
       var cntLabel = "";
       if (doneCount > 0) {
@@ -262,6 +300,9 @@ Page({
       totalDays: totals.totalDays || 0,
       totalSessions: totals.completedSessions || 0,
       cursorLabel: y + " · " + core.pad2(m + 1),
+      isCurrentMonth: isCurrentMonth,
+      showJumpToday: showJumpToday,
+      monthActiveDays: monthActiveDays,
       cells: cells,
       pendingItems: pendingItems,
       outboxSyncing: !!outbox.syncing
@@ -359,7 +400,17 @@ Page({
     for (var i = 0; i < cells.length; i++) {
       if (!cells[i].empty) cells[i].selected = cells[i].key === key;
     }
-    this.setData({ cells: cells, selectedKey: key, dayError: "" });
+    var todayStr = core.todayKey();
+    var isCurrentMonth = isCurrentOrFutureMonth(this.cursor, todayStr);
+    this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this.setData({
+      cells: cells,
+      selectedKey: key,
+      isCurrentMonth: isCurrentMonth,
+      showJumpToday: !isCurrentMonth || key !== todayStr,
+      dayLoading: false,
+      dayError: ""
+    });
     this.applyDetail(key);
     if (appStore.isCloudRecordingEnabled()) {
       this.fetchDayDetail(key, false);
@@ -407,6 +458,7 @@ Page({
   },
 
   onPrevMonth: function () {
+    var todayStr = core.todayKey();
     var m = this.cursor.m - 1;
     var y = this.cursor.y;
     if (m < 0) {
@@ -414,7 +466,17 @@ Page({
       y -= 1;
     }
     this.cursor = { y: y, m: m };
-    this.setData({ selectedKey: "", detail: null, showGoTrain: false, monthError: "", dayError: "" });
+    this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this.setData({
+      selectedKey: "",
+      detail: null,
+      showGoTrain: false,
+      isCurrentMonth: isCurrentOrFutureMonth(this.cursor, todayStr),
+      showJumpToday: true,
+      dayLoading: false,
+      monthError: "",
+      dayError: ""
+    });
     this.refresh();
     if (appStore.isCloudRecordingEnabled()) {
       this.fetchCurrentMonth();
@@ -422,6 +484,10 @@ Page({
   },
 
   onNextMonth: function () {
+    var todayStr = core.todayKey();
+    if (isCurrentOrFutureMonth(this.cursor, todayStr)) {
+      return;
+    }
     var m = this.cursor.m + 1;
     var y = this.cursor.y;
     if (m > 11) {
@@ -429,10 +495,39 @@ Page({
       y += 1;
     }
     this.cursor = { y: y, m: m };
-    this.setData({ selectedKey: "", detail: null, showGoTrain: false, monthError: "", dayError: "" });
+    this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this.setData({
+      selectedKey: "",
+      detail: null,
+      showGoTrain: false,
+      isCurrentMonth: isCurrentOrFutureMonth(this.cursor, todayStr),
+      showJumpToday: true,
+      dayLoading: false,
+      monthError: "",
+      dayError: ""
+    });
     this.refresh();
     if (appStore.isCloudRecordingEnabled()) {
       this.fetchCurrentMonth();
+    }
+  },
+
+  onJumpToday: function () {
+    var todayStr = core.todayKey();
+    this.cursor = parseDayKeyYearMonth(todayStr);
+    this._dayReqSeq = (this._dayReqSeq || 0) + 1;
+    this.setData({
+      selectedKey: todayStr,
+      isCurrentMonth: true,
+      showJumpToday: false,
+      dayLoading: false,
+      monthError: "",
+      dayError: ""
+    });
+    this.refresh();
+    if (appStore.isCloudRecordingEnabled()) {
+      this.fetchCurrentMonth();
+      this.fetchDayDetail(todayStr, false);
     }
   },
 

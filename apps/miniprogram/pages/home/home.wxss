@@ -107,7 +107,7 @@
   padding: 32rpx 40rpx;
   border-radius: 36rpx;
   border: 2rpx solid var(--rule);
-  background: var(--paper-soft);
+  background: var(--card);
   display: flex;
   align-items: center;
 }
@@ -191,7 +191,7 @@
   padding: 32rpx 36rpx;
   border-radius: 32rpx;
   border: 2rpx solid var(--rule);
-  background: var(--paper-soft);
+  background: var(--card);
 }
 
 .plan-card-head {
@@ -280,7 +280,7 @@
   padding: 36rpx;
   border-radius: 32rpx;
   border: 2rpx solid var(--rule);
-  background: var(--paper-soft);
+  background: var(--card);
 }
 
 .state-card.is-warn {
