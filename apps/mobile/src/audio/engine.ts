@@ -1,8 +1,8 @@
 // @tilemo/mobile — expo-av audio cue engine backed by mastered audio1.0 MP3 assets.
 //
 // Features:
-// - Preloads all 6 cues with playsInSilentModeIOS enabled
-// - Monophonic voice stealing (stops active cue before starting the next)
+// - Preloads all 6 cues with playsInSilentModeIOS enabled; retries missing cues after transient failures
+// - Monophonic voice stealing + playSeq invalidation so stale async starts never play after stop/pause/background
 // - Immediate stopAll() on AppState backgrounding, pause, or early exit
 // - Full unloadAsync() & listener cleanup on dispose() to prevent native leaks
 
@@ -23,6 +23,7 @@ export class MobileAudioEngine {
   private readonly sounds = new Map<AudioCueId, Audio.Sound>();
   private activeCue: AudioCueId | null = null;
   private pendingCue: AudioCueId | null = null;
+  private playSeq = 0;
   private disposed = false;
   private interrupted = false;
   private appStateSub: NativeEventSubscription | null = null;
@@ -32,6 +33,9 @@ export class MobileAudioEngine {
     if (this.disposed) return Promise.resolve();
     if (this.preloadPromise) return this.preloadPromise;
 
+    const missing = AUDIO_CUE_IDS.filter((id) => !this.sounds.has(id));
+    if (missing.length === 0) return Promise.resolve();
+
     this.bindAppState();
     Audio.setAudioModeAsync({
       playsInSilentModeIOS: true,
@@ -39,9 +43,10 @@ export class MobileAudioEngine {
       staysActiveInBackground: false,
     }).catch(() => {});
 
-    this.preloadPromise = (async () => {
+    const run = (async () => {
+      let hadFailure = false;
       await Promise.all(
-        AUDIO_CUE_IDS.map(async (cueId) => {
+        missing.map(async (cueId) => {
           try {
             const { sound } = await Audio.Sound.createAsync(CUE_ASSETS[cueId], {
               shouldPlay: false,
@@ -51,21 +56,31 @@ export class MobileAudioEngine {
               await sound.unloadAsync().catch(() => {});
               return;
             }
+            if (this.sounds.has(cueId)) {
+              await sound.unloadAsync().catch(() => {});
+              return;
+            }
             this.sounds.set(cueId, sound);
           } catch {
-            /* degrade silently per cue */
+            hadFailure = true;
           }
         }),
       );
 
-      if (!this.disposed && !this.interrupted && this.pendingCue) {
+      // Reset preloadPromise if any cue failed so subsequent attempts can retry missing assets.
+      if (hadFailure && this.preloadPromise === run) {
+        this.preloadPromise = null;
+      }
+
+      if (!this.disposed && !this.interrupted && this.pendingCue && this.sounds.has(this.pendingCue)) {
         const queued = this.pendingCue;
         this.pendingCue = null;
         void this.play(queued);
       }
     })();
 
-    return this.preloadPromise;
+    this.preloadPromise = run;
+    return run;
   }
 
   private bindAppState(): void {
@@ -82,6 +97,7 @@ export class MobileAudioEngine {
   }
 
   stopAll(): void {
+    this.playSeq += 1;
     this.pendingCue = null;
     const current = this.activeCue;
     this.activeCue = null;
@@ -106,10 +122,20 @@ export class MobileAudioEngine {
     }
 
     this.stopAll();
+    const seq = this.playSeq;
     this.activeCue = cueId;
     try {
       await sound.setVolumeAsync(spec.volume);
+      if (this.disposed || this.interrupted || seq !== this.playSeq) {
+        if (this.activeCue === cueId) this.activeCue = null;
+        return false;
+      }
       await sound.replayAsync();
+      if (this.disposed || this.interrupted || seq !== this.playSeq) {
+        sound.stopAsync().catch(() => {});
+        if (this.activeCue === cueId) this.activeCue = null;
+        return false;
+      }
       return true;
     } catch {
       if (this.activeCue === cueId) this.activeCue = null;
@@ -121,6 +147,7 @@ export class MobileAudioEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.stopAll();
+    this.preloadPromise = null;
     if (this.appStateSub) {
       this.appStateSub.remove();
       this.appStateSub = null;
@@ -129,5 +156,24 @@ export class MobileAudioEngine {
       sound.unloadAsync().catch(() => {});
     }
     this.sounds.clear();
+  }
+}
+
+let sharedMobileEngine: MobileAudioEngine | null = null;
+
+export function getMobileAudioEngine(): MobileAudioEngine {
+  if (!sharedMobileEngine) {
+    sharedMobileEngine = new MobileAudioEngine();
+  }
+  return sharedMobileEngine;
+}
+
+export function playMobileCue(cueId: AudioCueId): Promise<boolean> {
+  return getMobileAudioEngine().play(cueId);
+}
+
+export function stopMobileAudio(): void {
+  if (sharedMobileEngine) {
+    sharedMobileEngine.stopAll();
   }
 }

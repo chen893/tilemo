@@ -5,6 +5,7 @@ import { useState, type ReactNode } from "react";
 import { aggregateStats, clamp, dayMeetsGoal } from "@tilemo/core";
 import { GITHUB_URL, RELEASE_URL } from "@tilemo/share-card";
 import type { ThemeSetting } from "@tilemo/data";
+import { playWebCue, stopWebAudio, unlockWebAudio } from "../../audio/engine";
 import { useDataStore } from "../../data";
 
 type Cat = "goal" | "plan" | "feedback" | "appearance" | "data" | "about";
@@ -190,7 +191,16 @@ export function DeskSettingsView() {
                 role="switch"
                 aria-checked={settings.sound}
                 aria-label="声音提示"
-                onClick={() => update({ sound: !settings.sound })}
+                onClick={() => {
+                  const nextSound = !settings.sound;
+                  update({ sound: nextSound });
+                  if (nextSound) {
+                    unlockWebAudio();
+                    void playWebCue("toggle_soft");
+                  } else {
+                    stopWebAudio();
+                  }
+                }}
               />
             </div>
             <div className="setting-row">

@@ -66,8 +66,13 @@ var entries = Object.create(null);
 var activeCue = "";
 var optionConfigured = false;
 var hostUnsupported = false;
-var interrupted = false;
+var appHidden = false;
+var audioInterrupted = false;
 var listenersBound = false;
+
+function isPlaybackBlocked() {
+  return appHidden || audioInterrupted;
+}
 
 function safeCall(fn) {
   try {
@@ -106,21 +111,21 @@ function isSoundEnabled(opts) {
 }
 
 function onInterruptBegin() {
-  interrupted = true;
+  audioInterrupted = true;
   stopAll();
 }
 
 function onInterruptEnd() {
-  interrupted = false;
+  audioInterrupted = false;
 }
 
 function onAppHide() {
-  interrupted = true;
+  appHidden = true;
   stopAll();
 }
 
 function onAppShow() {
-  interrupted = false;
+  appHidden = false;
 }
 
 function bindLifecycleListeners() {
@@ -300,7 +305,7 @@ function play(cueId, opts) {
     stopAll();
     return false;
   }
-  if (interrupted) return false;
+  if (isPlaybackBlocked()) return false;
 
   var entry = ensureEntry(cueId);
   if (!entry || !entry.ctx || entry.broken) return false;
@@ -338,7 +343,8 @@ function dispose() {
   activeCue = "";
   optionConfigured = false;
   hostUnsupported = false;
-  interrupted = false;
+  appHidden = false;
+  audioInterrupted = false;
   unbindLifecycleListeners();
 }
 
@@ -364,7 +370,9 @@ function getStats() {
     activeCue: activeCue,
     poolSize: poolSize,
     brokenCues: brokenCues,
-    interrupted: interrupted,
+    interrupted: isPlaybackBlocked(),
+    appHidden: appHidden,
+    audioInterrupted: audioInterrupted,
     hostUnsupported: hostUnsupported,
     listenersBound: listenersBound
   };

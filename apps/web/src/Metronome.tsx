@@ -16,7 +16,7 @@ import {
 } from "@tilemo/core";
 import { detectStreakMilestone, type MilestoneCopy } from "@tilemo/share-card";
 import type { Plan } from "@tilemo/data";
-import { WebAudioEngine } from "./audio/engine";
+import { getWebAudioEngine, type WebAudioEngine } from "./audio/engine";
 import { useDataStore } from "./data";
 import { useOpenShare } from "./share/ShareContext";
 import { PandaStage } from "./PandaStage";
@@ -75,7 +75,7 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
   );
 
   useEffect(() => {
-    const engine = new WebAudioEngine();
+    const engine = getWebAudioEngine();
     audioRef.current = engine;
     cueTrackerRef.current.reset();
     if (settings?.sound) {
@@ -87,7 +87,7 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
     return () => {
       unsub();
       metro.dispose();
-      engine.dispose();
+      engine.stopAll();
       if (audioRef.current === engine) {
         audioRef.current = null;
       }
@@ -263,7 +263,10 @@ export function Metronome({ plan, onClose }: { plan: Plan; onClose: (goHome?: bo
             <button
               className={"mbtn " + (isPaused ? "mbtn-primary" : "mbtn-soft")}
               id="metro-pause"
-              onClick={() => metro.togglePause()}
+              onClick={() => {
+                if (settings?.sound) audioRef.current?.unlock();
+                metro.togglePause();
+              }}
             >
               {isPaused ? "继续训练" : "暂停"}
             </button>

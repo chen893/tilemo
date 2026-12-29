@@ -67,6 +67,10 @@ struct Index {
   private sound?: media.SoundPool;
   private soundIds: Record<string, number> = {};
   private activeStreamId: number = -1;
+  private playSeq: number = 0;
+  private pendingCue: string = '';
+  private audioLoading: boolean = false;
+  private audioDisposed: boolean = false;
 
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -105,16 +109,29 @@ struct Index {
 
   async loadAudio(context: common.UIAbilityContext): Promise<void> {
     const cues: string[] = ['prep_tick', 'contract', 'relax', 'set_complete', 'session_complete', 'toggle_soft'];
+    this.audioLoading = true;
     try {
-      this.sound = await media.createSoundPool(2, {
+      const pool = await media.createSoundPool(2, {
         usage: audio.StreamUsage.STREAM_USAGE_MUSIC, rendererFlags: 0
       });
+      if (this.audioDisposed) {
+        pool.release().catch(() => {});
+        return;
+      }
+      this.sound = pool;
       for (const cue of cues) {
+        if (this.audioDisposed) return;
         const rawPath = `audio/${cue}.mp3`;
         try {
           const fd = context.resourceManager.getRawFdSync(rawPath);
           try {
-            this.soundIds[cue] = await this.sound.load(fd.fd, fd.offset, fd.length);
+            const loadedId = await pool.load(fd.fd, fd.offset, fd.length);
+            if (this.audioDisposed) return;
+            this.soundIds[cue] = loadedId;
+            if (this.pendingCue === cue) {
+              this.pendingCue = '';
+              this.playCue(cue);
+            }
           } finally {
             context.resourceManager.closeRawFdSync(rawPath);
           }
@@ -122,12 +139,21 @@ struct Index {
           this.soundIds[cue] = -1;
         }
       }
+      if (!this.audioDisposed && this.pendingCue) {
+        const queued = this.pendingCue;
+        this.pendingCue = '';
+        this.playCue(queued);
+      }
     } catch {
       this.soundIds = {};
+    } finally {
+      this.audioLoading = false;
     }
   }
 
   stopAudio(): void {
+    this.playSeq += 1;
+    this.pendingCue = '';
     if (this.sound && this.activeStreamId >= 0) {
       const sid = this.activeStreamId;
       this.activeStreamId = -1;
@@ -136,11 +162,25 @@ struct Index {
   }
 
   playCue(cue: string): void {
-    if (!this.currentStore()?.settings.sound || !this.sound) return;
+    if (this.audioDisposed || !this.currentStore()?.settings.sound) return;
+    if (!this.sound) {
+      if (this.audioLoading) this.pendingCue = cue;
+      return;
+    }
     const id = this.soundIds[cue];
-    if (id === undefined || id < 0) return;
+    if (id === undefined) {
+      if (this.audioLoading) this.pendingCue = cue;
+      return;
+    }
+    if (id < 0) return;
     this.stopAudio();
-    this.sound.play(id).then((streamId: number) => {
+    const seq = this.playSeq;
+    const pool = this.sound;
+    pool.play(id).then((streamId: number) => {
+      if (this.audioDisposed || seq !== this.playSeq) {
+        pool.stop(streamId).catch(() => {});
+        return;
+      }
       this.activeStreamId = streamId;
     }).catch(() => {});
   }
@@ -249,10 +289,13 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.audioDisposed = true;
     this.stopAudio();
     this.stopBreathingAnimation();
     this.metro?.dispose();
-    this.sound?.release().catch(() => {});
+    const pool = this.sound;
+    this.sound = undefined;
+    pool?.release().catch(() => {});
   }
 
   onBackPress(): boolean {
@@ -688,8 +731,11 @@ struct Index {
     this.section('体验')
     Column() {
       this.toggle('声音', '收 / 放 切换时播放轻提示音', 'sound', () => {
-        this.currentStore()!.settings.sound = !this.currentStore()!.settings.sound;
+        const nextSound = !this.currentStore()!.settings.sound;
+        this.currentStore()!.settings.sound = nextSound;
         this.saveSettings();
+        if (nextSound) this.playCue('toggle_soft');
+        else this.stopAudio();
       })
       Divider().color(this.rule()).strokeWidth(this.r(2))
       this.toggle('触感反馈', '阶段切换时轻震一下', 'haptics', () => {

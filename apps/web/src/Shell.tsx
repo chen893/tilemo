@@ -3,6 +3,8 @@
 
 import { useEffect, useState } from "react";
 import type { Plan } from "@tilemo/data";
+import { preloadWebAudio, unlockWebAudio } from "./audio/engine";
+import { useDataStore } from "./data";
 import { MobileShell, type Tab } from "./MobileShell";
 import { DeskShell } from "./DeskShell";
 import { Metronome } from "./Metronome";
@@ -12,9 +14,19 @@ const DESK_MQ = "(min-width: 1024px)";
 export function Shell() {
   const [tab, setTab] = useState<Tab>("home");
   const [metroPlan, setMetroPlan] = useState<Plan | null>(null);
+  const soundEnabled = useDataStore((s) => s.settings?.sound ?? true);
   const [isDesk, setIsDesk] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia(DESK_MQ).matches : false,
   );
+
+  // Unlock AudioContext synchronously within the start button click gesture.
+  const handleStart = (plan: Plan) => {
+    if (soundEnabled) {
+      unlockWebAudio();
+      preloadWebAudio();
+    }
+    setMetroPlan(plan);
+  };
 
   useEffect(() => {
     const mq = window.matchMedia(DESK_MQ);
@@ -27,9 +39,9 @@ export function Shell() {
   return (
     <>
       {isDesk ? (
-        <DeskShell tab={tab} setTab={setTab} onStart={setMetroPlan} />
+        <DeskShell tab={tab} setTab={setTab} onStart={handleStart} />
       ) : (
-        <MobileShell tab={tab} setTab={setTab} onStart={setMetroPlan} />
+        <MobileShell tab={tab} setTab={setTab} onStart={handleStart} />
       )}
       {metroPlan && (
         <Metronome

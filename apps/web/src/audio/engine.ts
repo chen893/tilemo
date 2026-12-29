@@ -2,9 +2,10 @@
 //
 // Features:
 // - Preloads and decodes AudioBuffers with deduplicated fetch + copy-safe decodeAudioData
+// - Transient load/decode failures clear in-flight state so later attempts retry cleanly
 // - Monophonic voice stealing (stops active cue before starting the next to prevent overlap/clipping)
 // - Optional DynamicsCompressorNode safety bus (feature-detected)
-// - Silent degradation on missing WebAudio, fetch failure, or decode error (never falls back to harsh oscillator beeps)
+// - Shared singleton helpers so user-gesture click handlers unlock AudioContext synchronously
 // - Immediate stopAll() on visibilitychange (tab hidden), pause, early exit, or dispose()
 
 import { AUDIO_CUE_SPECS, type AudioCueId } from "@tilemo/core";
@@ -67,7 +68,6 @@ export class WebAudioEngine {
   private bus: AudioNode | null = null;
   private readonly buffers = new Map<AudioCueId, AudioBuffer>();
   private readonly inFlight = new Map<AudioCueId, Promise<AudioBuffer | null>>();
-  private readonly failed = new Set<AudioCueId>();
   private activeSource: AudioBufferSourceNode | null = null;
   private activeGain: GainNode | null = null;
   private playSeq = 0;
@@ -135,7 +135,7 @@ export class WebAudioEngine {
   }
 
   private loadBuffer(cueId: AudioCueId): Promise<AudioBuffer | null> {
-    if (this.disposed || this.failed.has(cueId)) return Promise.resolve(null);
+    if (this.disposed) return Promise.resolve(null);
     const cached = this.buffers.get(cueId);
     if (cached) return Promise.resolve(cached);
     const pending = this.inFlight.get(cueId);
@@ -143,7 +143,6 @@ export class WebAudioEngine {
 
     const ctx = this.ensureContext();
     if (!ctx || !this.fetchImpl) {
-      this.failed.add(cueId);
       return Promise.resolve(null);
     }
 
@@ -163,8 +162,8 @@ export class WebAudioEngine {
         return decoded;
       })
       .catch(() => {
+        // Clear inFlight without permanently blacklisting so transient failures retry cleanly.
         this.inFlight.delete(cueId);
-        this.failed.add(cueId);
         return null;
       });
 
@@ -172,6 +171,10 @@ export class WebAudioEngine {
     return req;
   }
 
+  /**
+   * Call synchronously inside user-activation handlers (e.g. session start click,
+   * pause/resume click, settings sound toggle) to unlock suspended AudioContext.
+   */
   unlock(): void {
     const ctx = this.ensureContext();
     if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
@@ -219,7 +222,7 @@ export class WebAudioEngine {
   }
 
   async play(cueId: AudioCueId): Promise<boolean> {
-    if (this.disposed || this.interrupted || this.failed.has(cueId)) return false;
+    if (this.disposed || this.interrupted) return false;
     const spec = AUDIO_CUE_SPECS[cueId];
     if (!spec) return false;
 
@@ -283,7 +286,6 @@ export class WebAudioEngine {
     this.unbindVisibility();
     this.buffers.clear();
     this.inFlight.clear();
-    this.failed.clear();
     if (this.ctx) {
       const toClose = this.ctx;
       this.ctx = null;
@@ -292,5 +294,32 @@ export class WebAudioEngine {
         toClose.close().catch(() => {});
       }
     }
+  }
+}
+
+let sharedEngine: WebAudioEngine | null = null;
+
+export function getWebAudioEngine(): WebAudioEngine {
+  if (!sharedEngine) {
+    sharedEngine = new WebAudioEngine();
+  }
+  return sharedEngine;
+}
+
+export function unlockWebAudio(): void {
+  getWebAudioEngine().unlock();
+}
+
+export function preloadWebAudio(cues?: readonly AudioCueId[]): void {
+  getWebAudioEngine().preload(cues);
+}
+
+export function playWebCue(cueId: AudioCueId): Promise<boolean> {
+  return getWebAudioEngine().play(cueId);
+}
+
+export function stopWebAudio(): void {
+  if (sharedEngine) {
+    sharedEngine.stopAll();
   }
 }

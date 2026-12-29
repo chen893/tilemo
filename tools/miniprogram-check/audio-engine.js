@@ -232,10 +232,16 @@ check("切后台、系统音频打断立即止音，且单轨故障熔断不影�
     for (const fn of mock.globalListeners.interruptEnd) fn();
     assert.equal(audio.play("relax", { enabled: true }), true);
 
-    // 模拟切后台
+    // 模拟切后台与系统音频打断交叉：切后台期间打断结束不得提前放行播放
     audio.handleAppHide();
     assert.equal(audio.play("contract", { enabled: true }), false, "切后台期间不得发声");
+    for (const fn of mock.globalListeners.interruptBegin) fn();
+    for (const fn of mock.globalListeners.interruptEnd) fn();
+    assert.equal(audio.getStats().appHidden, true, "打断结束后 appHidden 仍应为 true");
+    assert.equal(audio.getStats().audioInterrupted, false, "打断结束后 audioInterrupted 应为 false");
+    assert.equal(audio.play("contract", { enabled: true }), false, "应用仍在后台时打断结束不得提前恢复播放");
     audio.handleAppShow();
+    assert.equal(audio.play("relax", { enabled: true }), true, "应用回到前台且无打断后应恢复播放");
 
     // 单轨 onError 熔断：仅销毁该故障音轨，其余音轨照常工作
     contractCtx.__emitError({ errCode: 10001 });
@@ -296,6 +302,19 @@ check("player 与 settings 全链路联动 app-store 声音开关与组件卸载
   assert.equal(device.appStore.getState().devicePrefs.sound, false);
 
   const player = device.makeComponent("components/player/player.js");
+  // 读取 player 真实 lifetimes.detached 以验证卸载清理不被手工 dispose 掩盖
+  let capturedPlayerCfg = null;
+  const rawComponent = global.Component;
+  global.Component = (cfg) => {
+    capturedPlayerCfg = cfg;
+  };
+  try {
+    const playerModPath = path.join(MINIPROGRAM_ROOT, "components/player/player.js");
+    delete require.cache[require.resolve(playerModPath)];
+    require(playerModPath);
+  } finally {
+    global.Component = rawComponent;
+  }
   const plan = device.appStore.getStore().getPlans()[0];
   player.start(plan);
   player.metro.beginRunning();
@@ -324,11 +343,12 @@ check("player 与 settings 全链路联动 app-store 声音开关与组件卸载
   );
 
   player.onDoneOk();
-  player.metro.dispose();
-  // 卸载播放器清理全部音频实例
+  // 真实触发 player lifetimes.detached，在任何手工 dispose 前断言已销毁全部音频实例
+  assert.ok(capturedPlayerCfg && capturedPlayerCfg.lifetimes && capturedPlayerCfg.lifetimes.detached, "player 应定义 lifetimes.detached");
+  capturedPlayerCfg.lifetimes.detached.call(player);
   const audioMod = require(path.join(MINIPROGRAM_ROOT, "lib/audio.js"));
-  audioMod.dispose();
-  assert.ok(destroyTotal >= 6, "卸载清理后应销毁已创建的音频实例");
+  assert.ok(destroyTotal >= 6, "player.detached 必须主动销毁已创建的音频实例，实测 destroyTotal=" + destroyTotal);
+  assert.equal(audioMod.getStats().poolSize, 0, "player.detached 后音频池应清空");
   settingsPage.onUnload();
 });
 

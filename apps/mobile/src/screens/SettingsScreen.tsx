@@ -5,6 +5,7 @@ import { Alert, Linking, Platform, Pressable, ScrollView, Share, StyleSheet, Tex
 import * as Sharing from "expo-sharing";
 import { aggregateStats, clamp, todayKey } from "@tilemo/core";
 import type { Plan, Settings as SettingsT, ThemeSetting } from "@tilemo/data";
+import { playMobileCue, stopMobileAudio } from "../audio/engine";
 import { useDataStore } from "../data";
 import { useTheme } from "../theme";
 import { Button, fs, rd, sp, Stepper } from "../ui/primitives";
@@ -144,7 +145,15 @@ export function SettingsScreen() {
           label="声音"
           hint="收 / 放 切换时播放轻提示音"
           value={settings.sound}
-          onToggle={() => update({ sound: !settings.sound })}
+          onToggle={() => {
+            const nextSound = !settings.sound;
+            update({ sound: nextSound });
+            if (nextSound) {
+              void playMobileCue("toggle_soft");
+            } else {
+              stopMobileAudio();
+            }
+          }}
         />
         <ToggleRow
           colors={colors}
