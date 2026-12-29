@@ -131,6 +131,10 @@ Page({
         lastSaveText: d.saveStatusText || ""
       });
     }
+    if (d.openConsent === true) {
+      this.onOpenConsent();
+      return;
+    }
     if (d.cloudConfirmed === false || !shareLib.canBuildShareCard(appStore.getState())) {
       return;
     }

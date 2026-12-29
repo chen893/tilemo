@@ -447,6 +447,10 @@ Page({
     this.refresh();
     var d = e.detail || {};
     var self = this;
+    if (d.openConsent === true) {
+      this.onOpenConsent();
+      return;
+    }
     if (d.cloudConfirmed === false || !shareLib.canBuildShareCard(appStore.getState())) {
       return;
     }

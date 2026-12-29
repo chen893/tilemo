@@ -521,6 +521,30 @@ test("四页状态渲染：未开启引导、同意弹窗不预选、加载中�
   assert.equal(consentModal.data.visible, false);
   assert.equal(cloud.state.calls.length, 0, "暂不开启不得建户");
 
+  // 记录页本地试练完成点击「开启云端记录」关闭播放器后，应弹出未预选的单独同意弹窗（且零云端请求）
+  history.onPlayerClose({
+    detail: {
+      finished: true,
+      openConsent: false,
+      cloudConfirmed: false,
+      saveState: "completed_local"
+    }
+  });
+  assert.equal(consentModal.data.visible, false, "未点击开启云端记录时不得误弹同意弹窗");
+  history.onPlayerClose({
+    detail: {
+      finished: true,
+      openConsent: true,
+      cloudConfirmed: false,
+      saveState: "completed_local"
+    }
+  });
+  assert.equal(consentModal.data.visible, true, "记录页收到 openConsent 时应打开同意弹窗");
+  assert.equal(consentModal.data.agreed, false, "记录页弹出同意弹窗绝不能预选");
+  assert.equal(cloud.state.calls.length, 0, "记录页弹出同意弹窗确认前不得调用云函数");
+  consentModal.onDefer();
+  assert.equal(consentModal.data.visible, false);
+
   // 模拟加载中态（严禁显示 0）
   const container = appStore.getContainer();
   container.state.accountStatus = "loading";

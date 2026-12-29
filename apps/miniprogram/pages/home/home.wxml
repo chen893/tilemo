@@ -7,7 +7,10 @@
           <image class="share-icon" src="{{shareIcon}}" mode="aspectFit" />
         </view>
       </view>
-      <view class="h1">{{viewState === 'active' && isDone ? '今天，提了。' : '今天，提了么？'}}</view>
+      <view class="title-row">
+        <view class="h1">{{viewState === 'active' && isDone ? '今天，提了。' : '今天，提了么？'}}</view>
+        <view class="met-badge" wx:if="{{viewState === 'active' && isDone}}">今日已达标</view>
+      </view>
       <view class="quote" wx:if="{{quote}}">{{quote}}</view>
     </view>
 
@@ -41,14 +44,30 @@
       </view>
     </view>
 
-    <!-- 未开启云端记录态（允许直接体验训练 + 明确开启入口） -->
-    <view class="state-card" wx:elif="{{viewState === 'idle'}}">
-      <view class="state-title">尚未开启云端记录</view>
-      <view class="state-desc">你可以直接点击下方「开始训练」体验节拍引导（结束后不落库、不建账户）；开启云端记录后将按当前微信账号保存进度与历史。</view>
-      <view class="state-actions">
-        <view class="btn-primary state-btn" bindtap="onOpenConsent">开启云端记录</view>
+    <!-- 未开启云端记录态（首屏优先快速开练 + 下方安静引导开启云端记录） -->
+    <block wx:elif="{{viewState === 'idle'}}">
+      <view class="plan-card" wx:if="{{planName}}">
+        <view class="plan-card-head">
+          <view class="plan-card-title">
+            <text class="plan-card-name">{{planName}}</text>
+            <text class="plan-card-dur">{{planDuration}}</text>
+          </view>
+          <view class="plan-card-switch tap-inline" bindtap="onSwitchPlan">切换 ›</view>
+        </view>
+        <view class="plan-card-rhythm" wx:if="{{planRhythm}}">{{planRhythm}}</view>
+        <view class="plan-card-note">免登录可直接体验节拍引导，结束后不保存记录</view>
       </view>
-    </view>
+
+      <view class="btn-primary cta is-idle-cta" bindtap="onStart">{{ctaText}}</view>
+
+      <view class="state-card cloud-card">
+        <view class="state-title">开启云端记录</view>
+        <view class="state-desc">按当前微信账号同步今日进度与历史记录，随时可导出或删除。</view>
+        <view class="state-actions">
+          <view class="btn-ghost state-btn" bindtap="onOpenConsent">开启云端记录</view>
+        </view>
+      </view>
+    </block>
 
     <!-- 已开启云端记录态 -->
     <block wx:else>
@@ -96,11 +115,13 @@
       </view>
     </block>
 
-    <view class="btn-primary {{viewState === 'active' && isDone ? 'is-soft' : ''}} cta" bindtap="onStart">{{ctaText}}</view>
+    <block wx:if="{{viewState !== 'idle'}}">
+      <view class="btn-primary {{viewState === 'active' && isDone ? 'is-soft' : ''}} cta" bindtap="onStart">{{ctaText}}</view>
 
-    <view class="plan-subtle tap-inline" wx:if="{{planName}}" bindtap="onSwitchPlan">
-      {{planName}} · {{planDuration}} · <text class="plan-subtle-link">切换 ›</text>
-    </view>
+      <view class="plan-subtle tap-inline" wx:if="{{planName}}" bindtap="onSwitchPlan">
+        {{planName}} · {{planDuration}} · <text class="plan-subtle-link">切换 ›</text>
+      </view>
+    </block>
   </view>
 
   <player id="player" bind:close="onPlayerClose" />
