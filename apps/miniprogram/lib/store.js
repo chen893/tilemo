@@ -148,6 +148,7 @@ DeviceStore.prototype.clearNamespace = function () {
 function createWxAdapter() {
   var inFlight = {};
   var pendingOps = {};
+  var syncSupersede = {};
   var keyGen = {};
 
   function nextGen(key) {
@@ -155,14 +156,29 @@ function createWxAdapter() {
     return keyGen[key];
   }
 
-  function cancelPendingAsync(key) {
-    nextGen(key);
+  function settlePendingAsync(key, err) {
     if (pendingOps[key]) {
       var waiters = pendingOps[key].waiters;
       delete pendingOps[key];
       for (var i = 0; i < waiters.length; i++) {
-        waiters[i].resolve();
+        if (err) {
+          waiters[i].reject(err);
+        } else {
+          waiters[i].resolve();
+        }
       }
+    }
+  }
+
+  function applySyncOpBestEffort(key, op) {
+    try {
+      if (op.type === "remove") {
+        wx.removeStorageSync(key);
+      } else {
+        wx.setStorageSync(key, op.value);
+      }
+    } catch (e) {
+      // 补偿写盘失败不抛出未捕获异常
     }
   }
 
@@ -222,30 +238,60 @@ function createWxAdapter() {
       return coalescedPromise;
     }
 
-    function drain(currentOp, currentWaiters) {
-      inFlight[key] = true;
+    function drain(currentOp, currentGen, currentWaiters) {
+      inFlight[key] = { gen: currentGen, op: currentOp };
       return runAsyncOp(key, currentOp).then(
         function () {
-          for (var i = 0; i < currentWaiters.length; i++) {
-            currentWaiters[i].resolve();
-          }
+          var superseded = syncSupersede[key];
+          var isStale = !!(superseded && currentGen < superseded.gen);
           var next = pendingOps[key];
-          if (next && next.gen === keyGen[key]) {
+          var hasNewerPending = !!(next && next.gen === keyGen[key]);
+
+          if (isStale) {
+            delete syncSupersede[key];
+            if (!hasNewerPending) {
+              applySyncOpBestEffort(key, superseded.op);
+            }
+          }
+
+          var staleErr = isStale ? new Error("async storage op superseded by sync mutation") : null;
+          for (var i = 0; i < currentWaiters.length; i++) {
+            if (staleErr) {
+              currentWaiters[i].reject(staleErr);
+            } else {
+              currentWaiters[i].resolve();
+            }
+          }
+
+          if (hasNewerPending) {
             delete pendingOps[key];
-            drain(next.op, next.waiters).catch(function () {});
+            drain(next.op, next.gen, next.waiters).catch(function () {});
           } else {
             delete pendingOps[key];
             delete inFlight[key];
           }
+
+          if (staleErr) {
+            throw staleErr;
+          }
         },
         function (err) {
+          var superseded = syncSupersede[key];
+          var isStale = !!(superseded && currentGen < superseded.gen);
+          var next = pendingOps[key];
+          var hasNewerPending = !!(next && next.gen === keyGen[key]);
+
+          if (isStale) {
+            delete syncSupersede[key];
+          }
+
           for (var i = 0; i < currentWaiters.length; i++) {
             currentWaiters[i].reject(err);
           }
-          var next = pendingOps[key];
-          if (next && next.gen === keyGen[key]) {
+
+          if (hasNewerPending) {
             delete pendingOps[key];
-            drain(next.op, next.waiters).catch(function () {});
+            drain(next.op, next.gen, next.waiters).catch(function () {});
           } else {
             delete pendingOps[key];
             delete inFlight[key];
@@ -255,7 +301,7 @@ function createWxAdapter() {
       );
     }
 
-    return drain(op, []);
+    return drain(op, gen, []);
   }
 
   return {
@@ -268,12 +314,34 @@ function createWxAdapter() {
       }
     },
     setItem: function (key, value) {
-      cancelPendingAsync(key);
-      wx.setStorageSync(key, value);
+      try {
+        wx.setStorageSync(key, value);
+      } catch (e) {
+        settlePendingAsync(key, e);
+        throw e;
+      }
+      var gen = nextGen(key);
+      if (inFlight[key]) {
+        syncSupersede[key] = { gen: gen, op: { type: "set", value: value } };
+      } else {
+        delete syncSupersede[key];
+      }
+      settlePendingAsync(key, null);
     },
     removeItem: function (key) {
-      cancelPendingAsync(key);
-      wx.removeStorageSync(key);
+      try {
+        wx.removeStorageSync(key);
+      } catch (e) {
+        settlePendingAsync(key, e);
+        throw e;
+      }
+      var gen = nextGen(key);
+      if (inFlight[key]) {
+        syncSupersede[key] = { gen: gen, op: { type: "remove" } };
+      } else {
+        delete syncSupersede[key];
+      }
+      settlePendingAsync(key, null);
     },
     setItemAsync: function (key, value) {
       return enqueueAsync(key, { type: "set", value: value });
@@ -285,7 +353,25 @@ function createWxAdapter() {
       try {
         var keys = wx.getStorageInfoSync().keys;
         if (!Array.isArray(keys)) throw new Error("无法读取本地存储键");
-        return keys;
+        var seen = {};
+        var merged = [];
+        for (var i = 0; i < keys.length; i++) {
+          if (!seen[keys[i]]) {
+            seen[keys[i]] = true;
+            merged.push(keys[i]);
+          }
+        }
+        var activeMaps = [inFlight, pendingOps];
+        for (var m = 0; m < activeMaps.length; m++) {
+          var map = activeMaps[m];
+          for (var k in map) {
+            if (Object.prototype.hasOwnProperty.call(map, k) && !seen[k]) {
+              seen[k] = true;
+              merged.push(k);
+            }
+          }
+        }
+        return merged;
       } catch (e) {
         if (strict) throw e;
         return [];

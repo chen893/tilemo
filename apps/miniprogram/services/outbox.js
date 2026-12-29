@@ -174,8 +174,10 @@ OutboxManager.prototype.persist = function (options) {
   var useAsync = !!opts.async;
   if (!this.scope) return { ok: false, error: new Error("未绑定队列作用域") };
   var persistable = [];
+  var persistedIds = {};
   for (var i = 0; i < this.items.length; i++) {
     var it = this.items[i];
+    persistedIds[it.sessionId] = true;
     persistable.push({
       sessionId: it.sessionId,
       planId: it.planId,
@@ -195,6 +197,7 @@ OutboxManager.prototype.persist = function (options) {
     });
   }
   var self = this;
+  var capturedGen = this.scopeGeneration;
   var storageKey = this.scope.storageKey;
   if (useAsync) {
     try {
@@ -216,8 +219,17 @@ OutboxManager.prototype.persist = function (options) {
       if (asyncPromise && typeof asyncPromise.then === "function") {
         var settled = asyncPromise.then(
           function () {
+            if (
+              capturedGen !== self.scopeGeneration ||
+              !self.scope ||
+              self.scope.storageKey !== storageKey
+            ) {
+              return { ok: false, stale: true };
+            }
             for (var j = 0; j < self.items.length; j++) {
-              self.items[j].memoryOnly = false;
+              if (persistedIds[self.items[j].sessionId]) {
+                self.items[j].memoryOnly = false;
+              }
             }
             return { ok: true };
           },
@@ -510,7 +522,7 @@ OutboxManager.prototype.submitSingleItem = function (item, callOptions, internal
         }
         if (self.onAuthBlocked) {
           try {
-            self.onAuthBlocked(code, err);
+            self.onAuthBlocked(code, err, { deferEmit: deferEmit });
           } catch (e) {}
         }
         return res;

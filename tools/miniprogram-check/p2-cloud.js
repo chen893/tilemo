@@ -1255,7 +1255,9 @@ async function main() {
 
     // A. K = 10 离线队列 + 1 条 blocked_conflict 残留，验证整批仅 1 次 setStorageSync（O(1) 字节）、2 次 emit、<= ceil(10/3)=4 轮 RTT
     const K = 10;
-    const baseMs = Date.now();
+    const todayLocal = new Date();
+    todayLocal.setHours(12, 0, 0, 0);
+    const baseMs = todayLocal.getTime();
     for (let i = 0; i < K; i++) {
       container.outbox.items.push({
         sessionId: "ses_batch_k10_" + i,
@@ -1326,6 +1328,13 @@ async function main() {
       "并发补交耗时应显著小于串行 K*RTT（elapsed=" + elapsedMs + "ms, serial>=" + K * RTT_MS + "ms）"
     );
     assert.equal(container.getState().summary.today.completedCount, K, "今日完成组数应准确累加到 K");
+    const persistedRaw = env.storage.get(container.outbox.scope.storageKey);
+    assert.ok(typeof persistedRaw === "string" && persistedRaw.length > 0, "残留冲突项必须实际写入本地存储");
+    const persistedQueue = JSON.parse(persistedRaw);
+    assert.equal(persistedQueue.length, 1, "落盘 JSON 载荷应仅包含 1 条残留记录");
+    assert.equal(persistedQueue[0].sessionId, "ses_batch_conflict_keep", "落盘 JSON 载荷应保留冲突项 sessionId");
+    assert.equal(persistedQueue[0].status, "blocked_conflict", "落盘 JSON 载荷状态应为 blocked_conflict");
+    assert.equal(persistedQueue[0].lastErrorCode, "ID_CONFLICT", "落盘 JSON 载荷错误码应为 ID_CONFLICT");
 
     // 清理冲突项后，再测全清空场景：1 次 removeStorageSync，0 次 setStorageSync，2 次 emit
     container.outbox.discardItem("ses_batch_conflict_keep");
@@ -1360,6 +1369,7 @@ async function main() {
     assert.equal(setSyncCalls, 0, "全清空时不应调用 setStorageSync");
     assert.equal(removeSyncCalls, 1, "全清空时应仅调用 1 次 removeStorageSync");
     assert.equal(emitCalls, 2, "全清空批量补交应仅触发 2 次 emit");
+    assert.equal(env.storage.has(container.outbox.scope.storageKey), false, "全清空后本地存储键必须已移除");
 
     // B. flushConcurrency=1 严格首个错误即停语义，同时保留落盘与广播合并收益
     const serialContainer = new AppStoreContainer({ flushConcurrency: 1 });
@@ -1412,9 +1422,14 @@ async function main() {
     assert.equal(serialEmits, 2, "串行遇错停止后也仅广播 2 次");
     serialContainer.outbox.discardAll();
 
-    // C. 并发乱序回包：旧 day.revision 绝不覆盖更新的 monthCache 与 summary.today
+    // C. 并发乱序回包：旧 day.revision 绝不覆盖更新的 monthCache 与 summary.today，同日 dayCache.items 保持 (endedAtMs, sessionId) 稳定排序，且过期 loadMonth/loadDay 不回退
     const todayKey = core.todayKey();
     const monthKey = todayKey.slice(0, 7);
+    container.state.dayCache[todayKey] = {
+      day: { dayKey: todayKey, goalGroups: 3, completedCount: 0, partialCount: 0, revision: 1 },
+      items: [],
+      nextCursor: null
+    };
     const newerDay = {
       dayKey: todayKey,
       goalGroups: 3,
@@ -1431,12 +1446,22 @@ async function main() {
     };
     container._applyCommittedSession(
       { revision: 100, duplicate: false, day: newerDay },
-      { sessionId: "ses_rev_100", finished: true },
+      { sessionId: "ses_rev_100", planId: "plan_quick", planVersion: 1, endedAtMs: baseMs - 1000, offsetMin: localOffset, completedReps: 8, durationSec: 40, finished: true },
       { deferEmit: true }
     );
     container._applyCommittedSession(
       { revision: 99, duplicate: false, day: olderDay },
-      { sessionId: "ses_rev_99", finished: true },
+      { sessionId: "ses_rev_99_b", planId: "plan_quick", planVersion: 1, endedAtMs: baseMs - 3000, offsetMin: localOffset, completedReps: 8, durationSec: 40, finished: true },
+      { deferEmit: true }
+    );
+    container._applyCommittedSession(
+      { revision: 99, duplicate: false, day: olderDay },
+      { sessionId: "ses_rev_99_a", planId: "plan_quick", planVersion: 1, endedAtMs: baseMs - 3000, offsetMin: localOffset, completedReps: 8, durationSec: 40, finished: true },
+      { deferEmit: true }
+    );
+    container._applyCommittedSession(
+      { revision: 99, duplicate: false, day: olderDay },
+      { sessionId: "ses_rev_99_mid", planId: "plan_quick", planVersion: 1, endedAtMs: baseMs - 2000, offsetMin: localOffset, completedReps: 8, durationSec: 40, finished: true },
       { deferEmit: true }
     );
     assert.equal(container.getState().summary.today.revision, 100, "旧 revision 不得覆盖 summary.today");
@@ -1445,6 +1470,35 @@ async function main() {
       container.state.monthCache[monthKey].daysByKey[todayKey].revision,
       100,
       "旧 revision 不得覆盖 monthCache"
+    );
+    assert.equal(
+      container.state.dayCache[todayKey].day.revision,
+      100,
+      "旧 revision 不得覆盖 dayCache.day"
+    );
+    assert.deepEqual(
+      container.state.dayCache[todayKey].items.map((x) => x.sessionId),
+      ["ses_rev_99_a", "ses_rev_99_b", "ses_rev_99_mid", "ses_rev_100"],
+      "并发乱序完成同日会话后 dayCache.items 必须按 (endedAtMs, sessionId) 稳定升序"
+    );
+
+    // 过期 loadMonth / loadDay 响应不得回退已提交的更高 revision
+    await container.loadMonth(monthKey);
+    assert.equal(
+      container.state.monthCache[monthKey].daysByKey[todayKey].revision,
+      100,
+      "loadMonth 过期响应不得覆盖 monthCache 中更高 revision 的日摘要"
+    );
+    await container.loadDay(todayKey);
+    assert.equal(
+      container.state.dayCache[todayKey].day.revision,
+      100,
+      "loadDay 过期响应不得覆盖 dayCache.day 中更高 revision 的日摘要"
+    );
+    assert.equal(
+      container.state.monthCache[monthKey].daysByKey[todayKey].revision,
+      100,
+      "loadDay 过期响应不得覆盖 monthCache 中更高 revision 的日摘要"
     );
 
     // D. createWxAdapter 异步 wx.setStorage / wx.removeStorage 写合并 + 同步 setItem 满存储抛错保留
@@ -1487,7 +1541,13 @@ async function main() {
     await pRem;
     assert.equal(env.storage.has("tilemo:wx:v1:coalesce_key"), false);
 
-    // 同步 setItem 在满存储时仍必须同步抛错
+    // 同步 setItem 在满存储时仍必须同步抛错，且排队中的异步写等待者必须被拒绝而非误判成功
+    const pInflightBeforeFull = asyncAdapter.setItemAsync("tilemo:wx:v1:sync_full_check", "old_inflight");
+    const pQueuedBeforeFull = asyncAdapter.setItemAsync("tilemo:wx:v1:sync_full_check", "queued_unsaved");
+    let queuedRejected = false;
+    pQueuedBeforeFull.catch(() => {
+      queuedRejected = true;
+    });
     env.setStorageFull(true);
     assert.throws(
       () => asyncAdapter.setItem("tilemo:wx:v1:sync_full_check", "payload"),
@@ -1495,6 +1555,117 @@ async function main() {
       "新增异步方法后同步 setItem 仍须向上抛错"
     );
     env.setStorageFull(false);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(queuedRejected, true, "同步 setItem 抛错时，排队中的异步写不得被误判为成功");
+    pendingCallbacks.shift()();
+    await pInflightBeforeFull.catch(() => {});
+
+    // 在途异步写被同步 removeItem / setItem / clearNamespace 覆盖时，回调不得复活已删键或覆盖新值
+    const raceDelKey = "tilemo:wx:v1:race_del_key";
+    const pStaleDel = asyncAdapter.setItemAsync(raceDelKey, "zombie");
+    asyncAdapter.removeItem(raceDelKey);
+    pendingCallbacks.shift()();
+    let staleDelRejected = false;
+    await pStaleDel.catch(() => {
+      staleDelRejected = true;
+    });
+    assert.equal(staleDelRejected, true, "被同步 removeItem 取代的在途异步写应拒绝过期结果");
+    assert.equal(env.storage.has(raceDelKey), false, "过期在途 wx.setStorage 回调不得复活已删除的键");
+
+    const raceOverwriteKey = "tilemo:wx:v1:race_overwrite_key";
+    const pStaleSet = asyncAdapter.setItemAsync(raceOverwriteKey, "stale_val");
+    asyncAdapter.setItem(raceOverwriteKey, "fresh_sync_val");
+    pendingCallbacks.shift()();
+    let staleSetRejected = false;
+    await pStaleSet.catch(() => {
+      staleSetRejected = true;
+    });
+    assert.equal(staleSetRejected, true, "被同步 setItem 取代的在途异步写应拒绝过期结果");
+    assert.equal(env.storage.get(raceOverwriteKey), "fresh_sync_val", "过期在途 wx.setStorage 回调不得覆盖同步新值");
+
+    const raceNsKey = "tilemo:wx:v1:race_ns_inflight";
+    const deviceStoreForRace = new storeLib.DeviceStore(asyncAdapter);
+    const pStaleNs = asyncAdapter.setItemAsync(raceNsKey, "should_be_cleared");
+    deviceStoreForRace.clearNamespace();
+    pendingCallbacks.shift()();
+    await pStaleNs.catch(() => {});
+    assert.equal(env.storage.has(raceNsKey), false, "clearNamespace 必须阻止在途异步写复活命名空间内的键");
+
+    // Outbox 异步持久化期间切换作用域或新增条目：不得把新作用域或新入队条目标记为已持久化
+    const { OutboxManager } = require(path.join(ROOT, "services/outbox.js"));
+    const scopeOutbox = new OutboxManager({ storage: asyncAdapter });
+    scopeOutbox.switchScope("env-1", "acct_a", 1);
+    scopeOutbox.items.push({
+      sessionId: "ses_scope_a_1",
+      planId: "plan_quick",
+      planVersion: 1,
+      endedAtMs: baseMs,
+      offsetMin: localOffset,
+      completedReps: 8,
+      durationSec: 40,
+      finished: true,
+      attempts: 0,
+      status: "pending",
+      nextRetryAt: 0,
+      lastErrorCode: null,
+      lastErrorMessage: "",
+      lastRequestIdMasked: "",
+      createdAt: baseMs,
+      memoryOnly: true
+    });
+    const asyncPersistA = scopeOutbox.persist({ async: true });
+    // 在异步落盘完成前切换到账号 B，并放入一条仅内存条目
+    scopeOutbox.switchScope("env-1", "acct_b", 1);
+    scopeOutbox.items.push({
+      sessionId: "ses_scope_b_mem",
+      planId: "plan_quick",
+      planVersion: 1,
+      endedAtMs: baseMs,
+      offsetMin: localOffset,
+      completedReps: 8,
+      durationSec: 40,
+      finished: true,
+      attempts: 0,
+      status: "pending",
+      nextRetryAt: 0,
+      lastErrorCode: null,
+      lastErrorMessage: "",
+      lastRequestIdMasked: "",
+      createdAt: baseMs,
+      memoryOnly: true
+    });
+    pendingCallbacks.shift()();
+    const resA = await asyncPersistA.promise;
+    assert.equal(resA.ok, false, "作用域切换后旧异步持久化回调应被丢弃");
+    assert.equal(resA.stale, true);
+    assert.equal(scopeOutbox.items[0].memoryOnly, true, "切作用域后新账号条目不得被旧回调误标为已持久化");
+
+    // 同一作用域内：异步持久化进行中新增的条目也不得被旧批次回调误标为已持久化
+    const asyncPersistB = scopeOutbox.persist({ async: true });
+    scopeOutbox.items.push({
+      sessionId: "ses_scope_b_new_mem",
+      planId: "plan_quick",
+      planVersion: 1,
+      endedAtMs: baseMs + 1000,
+      offsetMin: localOffset,
+      completedReps: 8,
+      durationSec: 40,
+      finished: true,
+      attempts: 0,
+      status: "pending",
+      nextRetryAt: 0,
+      lastErrorCode: null,
+      lastErrorMessage: "",
+      lastRequestIdMasked: "",
+      createdAt: baseMs,
+      memoryOnly: true
+    });
+    pendingCallbacks.shift()();
+    const resB = await asyncPersistB.promise;
+    assert.equal(resB.ok, true);
+    assert.equal(scopeOutbox.items[0].memoryOnly, false, "本次实际序列化的条目应标记为已持久化");
+    assert.equal(scopeOutbox.items[1].memoryOnly, true, "异步写盘发起后新入队的条目不得被旧回调误标为已持久化");
+
     delete env.wx.setStorage;
     delete env.wx.removeStorage;
 
@@ -1537,6 +1708,46 @@ async function main() {
     assert.equal(staleCreates.length, 2, "STALE_EPOCH 后必须立即停止派发后续项");
     assert.equal(staleContainer.getState().outbox.quarantined, true);
     assert.equal(staleContainer.getState().accountStatus, "auth_failed");
+
+    // F. 批量补交遇到 AUTH_REQUIRED 时 onAuthBlocked 不应触发额外广播（仍仅开始/结束 2 次 emit）
+    const authContainer = new AppStoreContainer({ flushConcurrency: 1 });
+    await authContainer.openAccount({ consented: true, offsetMin: localOffset });
+    authContainer.outbox.items.push({
+      sessionId: "ses_auth_defer_0",
+      planId: "plan_quick",
+      planVersion: 1,
+      endedAtMs: baseMs,
+      offsetMin: localOffset,
+      completedReps: 8,
+      durationSec: 40,
+      finished: true,
+      attempts: 0,
+      status: "pending",
+      nextRetryAt: 0,
+      lastErrorCode: null,
+      lastErrorMessage: "",
+      lastRequestIdMasked: "",
+      createdAt: baseMs,
+      memoryOnly: false
+    });
+    authContainer.outbox.persist();
+    let authEmits = 0;
+    const origAuthEmit = authContainer.emit.bind(authContainer);
+    authContainer.emit = () => {
+      authEmits += 1;
+      return origAuthEmit();
+    };
+    server.setForceError((envelope) => {
+      if (envelope.action === "session.create" && envelope.data.sessionId === "ses_auth_defer_0") {
+        return { code: "AUTH_REQUIRED", message: "登录态失效" };
+      }
+      return null;
+    });
+    await authContainer.flushOutbox({ force: true });
+    server.setForceError(null);
+    assert.equal(authEmits, 2, "批量补交遇 AUTH_REQUIRED 时应合并广播，仅触发 2 次 emit");
+    assert.equal(authContainer.getState().accountStatus, "auth_failed");
+    authContainer.outbox.discardAll();
   });
 
   console.log("\n=== P2 云开发客户端自动化合成测试 ===");
