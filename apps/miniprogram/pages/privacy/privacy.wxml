@@ -1,0 +1,32 @@
+<view class="page {{themeClass}}">
+  <view class="screen privacy-screen">
+    <view class="card hero-card">
+      <view class="hero-top">
+        <view class="hero-title">隐私保护指引与云同步说明</view>
+        <view class="version-pill">版本 {{consentVersion}}</view>
+      </view>
+      <view class="hero-desc">
+        我们坚持最小必要原则：未开启云端记录前不初始化云环境、不落库；开启后仅同步训练与账号偏好数据，你可随时导出或撤回删除。
+      </view>
+
+      <view class="boundary-list">
+        <view class="boundary-item" wx:for="{{boundaryItems}}" wx:key="tag">
+          <view class="boundary-tag">{{item.tag}}</view>
+          <view class="boundary-desc">{{item.desc}}</view>
+        </view>
+      </view>
+    </view>
+
+    <view class="section-label">完整条款说明</view>
+
+    <view class="card clause-card" wx:for="{{sections}}" wx:key="heading">
+      <view class="clause-heading">{{item.heading}}</view>
+      <view class="clause-body">{{item.body}}</view>
+    </view>
+
+    <view class="privacy-footer">
+      <view class="btn-deep" bindtap="onCopyFullText">一键复制完整隐私说明</view>
+      <view class="footer-note">如需导出数据或撤回同意并删除云端记录，请返回「设置」页操作。</view>
+    </view>
+  </view>
+</view>

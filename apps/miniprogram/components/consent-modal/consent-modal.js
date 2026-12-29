@@ -59,6 +59,17 @@ Component({
       });
     },
 
+    onOpenPrivacyPage: function () {
+      if (typeof wx.navigateTo === "function") {
+        wx.navigateTo({
+          url: "/pages/privacy/privacy",
+          fail: function () {
+            wx.showToast({ title: "页面打开失败，请重试", icon: "none" });
+          }
+        });
+      }
+    },
+
     onDefer: function () {
       this.close();
     },

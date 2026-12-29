@@ -25,8 +25,18 @@ let actionSheets = [];
 let nextModalResult = { confirm: true, cancel: false };
 let nextActionSheetResult = { tapIndex: 0 };
 let shareFileHandler = null;
+let systemTheme = "light";
+let themeChangeListeners = [];
 let pageCfg = null;
 let compCfg = null;
+
+function emitThemeChange(nextTheme) {
+  systemTheme = nextTheme === "dark" ? "dark" : "light";
+  const snapshot = themeChangeListeners.slice();
+  for (const fn of snapshot) {
+    fn({ theme: systemTheme });
+  }
+}
 
 global.wx = {
   getAccountInfoSync: () => ({ miniProgram: { appId: "wx_p3_test_appid", envVersion: "develop" } }),
@@ -39,9 +49,15 @@ global.wx = {
   setTabBarStyle: () => {},
   hideTabBar: () => {},
   showTabBar: () => {},
-  getSystemInfoSync: () => ({ theme: "light", pixelRatio: 2 }),
-  getAppBaseInfo: () => ({ theme: "light" }),
-  onThemeChange: () => {},
+  getSystemInfoSync: () => ({ theme: systemTheme, pixelRatio: 2 }),
+  getAppBaseInfo: () => ({ theme: systemTheme }),
+  onThemeChange: (fn) => {
+    if (typeof fn === "function") themeChangeListeners.push(fn);
+  },
+  offThemeChange: (fn) => {
+    const idx = themeChangeListeners.indexOf(fn);
+    if (idx !== -1) themeChangeListeners.splice(idx, 1);
+  },
   vibrateShort: () => {},
   showToast: (o) => toasts.push(o.title),
   showModal: (o) => {
@@ -467,6 +483,8 @@ function resetAll() {
   nextModalResult = { confirm: true, cancel: false };
   nextActionSheetResult = { tapIndex: 0 };
   shareFileHandler = null;
+  systemTheme = "light";
+  themeChangeListeners = [];
   configureTestEnv();
   const cloud = createMockCloud();
   cloudService.setTransport(cloud.transport);
@@ -1210,6 +1228,66 @@ test("全页面、组件、分享与 README 小程序部分文案扫描：无旧
   assert.ok(mpSection.includes("微信云开发"), "README.md 小程序章节应补充微信云开发同步说明");
   assert.ok(mpSection.includes("单独同意"), "README.md 小程序章节应补充单独同意说明");
   assert.ok(mpSection.includes("删除"), "README.md 小程序章节应补充删除说明");
+});
+
+// =========================================================================
+// 8. 独立隐私页与 theme.watch 生命周期：onUnload 后必须精确注销主题监听器，不累积也不触发 setData
+// =========================================================================
+test("独立隐私页 onUnload 精确注销 theme.watch 监听器，主题变更不再触发已卸载页面 setData", () => {
+  resetAll();
+  const theme = require(path.join(ROOT, "lib/theme.js"));
+
+  // 先验证 theme.watch 直接注册与注销传入同一回调引用
+  let directCalls = 0;
+  const unwatchDirect = theme.watch(() => {
+    directCalls += 1;
+  });
+  assert.equal(themeChangeListeners.length, 1, "theme.watch 应注册 1 个系统主题监听器");
+  emitThemeChange("dark");
+  assert.equal(directCalls, 1, "注销前主题变更应触发回调");
+  unwatchDirect();
+  assert.equal(themeChangeListeners.length, 0, "注销后全局监听器列表应清零（需传入同一回调引用）");
+  emitThemeChange("light");
+  assert.equal(directCalls, 1, "注销后主题变更不得再次触发回调");
+
+  // 验证独立隐私页反复进入/离开生命周期：挂载时响应主题变更，onUnload 后彻底注销且不再调用 setData
+  for (let round = 0; round < 3; round += 1) {
+    systemTheme = "light";
+    const privacyPage = makePage("pages/privacy/privacy.js");
+    let setDataCalls = 0;
+    const origSetData = privacyPage.setData.bind(privacyPage);
+    privacyPage.setData = function (patch, cb) {
+      setDataCalls += 1;
+      return origSetData(patch, cb);
+    };
+
+    privacyPage.onLoad();
+    privacyPage.onShow();
+    assert.equal(themeChangeListeners.length, 1, "进入隐私页后应仅存在 1 个主题监听器");
+
+    const callsBeforeThemeChange = setDataCalls;
+    emitThemeChange("dark");
+    assert.equal(
+      setDataCalls,
+      callsBeforeThemeChange + 1,
+      "隐私页挂载期间系统主题变更应触发 setData"
+    );
+    assert.equal(privacyPage.data.themeClass, "t-dark");
+    assert.equal(privacyPage.data.themeMode, "dark");
+
+    privacyPage.onUnload();
+    assert.equal(themeChangeListeners.length, 0, "离开隐私页 onUnload 后必须注销主题监听器");
+    assert.equal(privacyPage.unwatch, null, "onUnload 后应清空 unwatch 引用");
+
+    const callsAfterUnload = setDataCalls;
+    emitThemeChange("light");
+    emitThemeChange("dark");
+    assert.equal(
+      setDataCalls,
+      callsAfterUnload,
+      "隐私页卸载后系统主题变更不得再对已卸载页面调用 setData"
+    );
+  }
 });
 
 (async () => {

@@ -1,0 +1,101 @@
+.privacy-screen {
+  padding-top: 40rpx;
+  padding-bottom: 96rpx;
+}
+
+.hero-card {
+  padding: 40rpx 36rpx;
+}
+
+.hero-top {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12rpx;
+}
+
+.hero-title {
+  font-size: 38rpx;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.version-pill {
+  flex-shrink: 0;
+  padding: 8rpx 18rpx;
+  border-radius: 999rpx;
+  background: var(--paper-soft);
+  border: 2rpx solid var(--rule);
+  font-size: 22rpx;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.hero-desc {
+  margin-top: 18rpx;
+  font-size: 26rpx;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.boundary-list {
+  margin-top: 28rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+}
+
+.boundary-item {
+  padding: 20rpx 24rpx;
+  border-radius: 22rpx;
+  background: var(--paper-soft);
+  border: 2rpx solid var(--rule);
+}
+
+.boundary-tag {
+  display: inline-block;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  background: var(--paper-deep);
+  font-size: 22rpx;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.boundary-desc {
+  margin-top: 10rpx;
+  font-size: 25rpx;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.clause-card {
+  padding: 36rpx;
+}
+
+.clause-heading {
+  font-size: 30rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.clause-body {
+  margin-top: 14rpx;
+  font-size: 26rpx;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.privacy-footer {
+  margin-top: 40rpx;
+}
+
+.footer-note {
+  margin-top: 18rpx;
+  font-size: 24rpx;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--text-3);
+}

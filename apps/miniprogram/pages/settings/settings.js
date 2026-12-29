@@ -538,6 +538,17 @@ Page({
   },
 
   // ---------- 隐私说明与开源 ----------
+  onOpenPrivacyPage: function () {
+    if (typeof wx.navigateTo === "function") {
+      wx.navigateTo({
+        url: "/pages/privacy/privacy",
+        fail: function () {
+          wx.showToast({ title: "页面打开失败，请重试", icon: "none" });
+        }
+      });
+    }
+  },
+
   onTogglePrivacyGuide: function () {
     this.setData({ showPrivacyGuide: !this.data.showPrivacyGuide });
   },
