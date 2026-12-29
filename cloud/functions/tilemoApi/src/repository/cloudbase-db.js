@@ -13,7 +13,14 @@ class CloudBaseDb {
   _buildWhere(filter) {
     if (!filter) return {};
     const out = {};
+    let orCond = null;
     for (const [key, cond] of Object.entries(filter)) {
+      if (key === "$or") {
+        if (Array.isArray(cond) && cond.length > 0) {
+          orCond = this._.or(cond.map((sub) => this._buildWhere(sub)));
+        }
+        continue;
+      }
       if (cond !== null && typeof cond === "object" && !Array.isArray(cond)) {
         const parts = [];
         if ("$gte" in cond) parts.push(this._.gte(cond.$gte));
@@ -25,6 +32,9 @@ class CloudBaseDb {
       } else {
         out[key] = cond;
       }
+    }
+    if (orCond) {
+      return Object.keys(out).length > 0 ? this._.and([out, orCond]) : orCond;
     }
     return out;
   }
