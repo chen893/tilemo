@@ -1,3 +1,7 @@
+// 训练页（P3）：
+// 本地选方案、计时、暂停、继续，仅在最终回调提交一次；
+// 订阅云状态，清晰展示未开启本地体验提示与待提交项手动重试入口。
+
 var core = require("../../lib/core");
 var appStore = require("../../utils/app-store");
 var shareLib = require("../../lib/share");
@@ -9,7 +13,11 @@ Page({
     themeMode: "light",
     plans: [],
     defaultPlanId: "",
-    showGuide: false
+    showGuide: false,
+    cloudEnabled: false,
+    accountStatus: "idle",
+    pendingOutboxCount: 0,
+    outboxSyncing: false
   },
 
   onLoad: function () {
@@ -21,16 +29,20 @@ Page({
       var cur = self.store.getSettings();
       if (cur.theme === "system") self.setData(theme.apply("system"));
     });
+    this.unsubscribeStore = appStore.subscribe(function (state) {
+      self.renderFromState(state);
+    });
   },
 
   onUnload: function () {
     if (this.unwatch) this.unwatch();
+    if (this.unsubscribeStore) this.unsubscribeStore();
   },
 
   onShow: function () {
-    var s = this.store.getSettings();
-    this.setData(theme.apply(s.theme));
-    this.loadAll();
+    var state = appStore.getState();
+    this.setData(theme.apply(state.devicePrefs.theme));
+    this.renderFromState(state);
   },
 
   onHide: function () {
@@ -39,14 +51,19 @@ Page({
   },
 
   loadAll: function () {
-    var store = this.store;
-    var settings = store.getSettings();
+    this.renderFromState(appStore.getState());
+  },
+
+  renderFromState: function (state) {
+    var st = state || appStore.getState();
+    var store = this.store || appStore.getStore();
     var raw = store.getPlans();
     var plans = [];
     for (var i = 0; i < raw.length; i++) {
       var p = raw[i];
       plans.push({
         id: p.id,
+        planVersion: p.planVersion || 1,
         name: p.name,
         desc: p.desc,
         contract: p.contract,
@@ -57,7 +74,28 @@ Page({
         durationLabel: core.formatPlanDuration(p)
       });
     }
-    this.setData({ plans: plans, defaultPlanId: settings.defaultPlanId });
+    var outbox = st.outbox || { totalCount: 0, syncing: false };
+    this.setData({
+      plans: plans,
+      defaultPlanId: (st.preferences && st.preferences.defaultPlanId) || "plan_beginner",
+      cloudEnabled: st.accountStatus === "active",
+      accountStatus: st.accountStatus || "idle",
+      pendingOutboxCount: outbox.totalCount || 0,
+      outboxSyncing: !!outbox.syncing
+    });
+  },
+
+  onOpenConsent: function () {
+    var modal = this.selectComponent("#consentModal");
+    if (modal && typeof modal.open === "function") modal.open();
+  },
+
+  onConsentOpened: function () {
+    this.loadAll();
+  },
+
+  onRetryOutbox: function () {
+    return appStore.flushOutbox({ force: true });
   },
 
   onToggleGuide: function () {

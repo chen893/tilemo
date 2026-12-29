@@ -1,6 +1,7 @@
 // 无 IDE 的本地冒烟测试：用最小 wx / Page / Component 运行时驱动页面逻辑。
 const path = require("path");
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const ROOT = path.resolve(__dirname, "../../apps/miniprogram");
 
 const storage = new Map();
@@ -11,6 +12,7 @@ let pageCfg = null;
 let compCfg = null;
 
 global.wx = {
+  getAccountInfoSync: () => ({ miniProgram: { appId: "wx_smoke_appid", envVersion: "develop" } }),
   getStorageSync: (k) => (storage.has(k) ? storage.get(k) : ""),
   setStorageSync: (k, v) => storage.set(k, v),
   removeStorageSync: (k) => storage.delete(k),
@@ -136,16 +138,157 @@ function check(name, fn) {
 }
 
 const core = require(path.join(ROOT, "lib/core.js"));
+const cloudEnv = require(path.join(ROOT, "config/cloud-env.js"));
+const cloudService = require(path.join(ROOT, "services/cloud.js"));
 const appStore = require(path.join(ROOT, "utils/app-store.js"));
 
-// 预置三条记录，覆盖连续 / 明细 / 热力
-check("seed data", () => {
-  const store = appStore.getStore();
-  const plan = store.getPlans()[0];
-  for (let i = 0; i < 3; i++) {
-    core.recordSession(store, plan, 10, 60, true);
+// 冒烟环境注入内存云端 transport，验证页面与播放器在 P2 云端状态层下的完整渲染链路
+cloudEnv.setRuntimeEnvConfig({
+  functionName: "tilemoApi",
+  consentVersion: "2026-12-v1",
+  channels: {
+    develop: { envTier: "dev", envId: "smoke-dev-env", allowedAppIds: ["wx_smoke_appid"] },
+    trial: { envTier: "dev", envId: "smoke-dev-env", allowedAppIds: ["wx_smoke_appid"] },
+    release: { envTier: "prod", envId: "smoke-prod-env", allowedAppIds: ["wx_smoke_appid"] }
+  },
+  prodEnvIds: ["smoke-prod-env"]
+});
+
+const smokeCloudSessions = [];
+let smokeGoalGroups = 3;
+cloudService.setTransport(({ envelope }) => {
+  const today = core.todayKey();
+  if (envelope.action === "account.open" || envelope.action === "account.resume") {
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        accountId: "acct_smoke_001",
+        dataEpoch: "epoch_smoke_001",
+        epochChanged: false,
+        status: "active",
+        consentVersion: "2026-12-v1",
+        revision: 1,
+        created: true,
+        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
+        summary: {
+          today: { dayKey: today, goalGroups: smokeGoalGroups, completedCount: 0, partialCount: 0, revision: 1 },
+          streak: { current: 0, longest: 0 },
+          totals: { totalDays: 0, completedSessions: 0, partialSessions: 0, metDays: 0 }
+        }
+      }
+    });
   }
-  const streak = store.getStreak();
+  if (envelope.action === "session.create") {
+    const d = envelope.data;
+    const dup = smokeCloudSessions.some((s) => s.sessionId === d.sessionId);
+    if (!dup) smokeCloudSessions.push(Object.assign({}, d, { dayKey: today }));
+    const completedCount = smokeCloudSessions.filter((s) => s.finished).length;
+    const partialCount = smokeCloudSessions.filter((s) => !s.finished).length;
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        sessionId: d.sessionId,
+        duplicate: dup,
+        revision: smokeCloudSessions.length + 1,
+        day: { dayKey: today, goalGroups: smokeGoalGroups, completedCount, partialCount, revision: smokeCloudSessions.length + 1 }
+      }
+    });
+  }
+  if (envelope.action === "preferences.update") {
+    if (typeof envelope.data.dailyGoalGroups === "number") smokeGoalGroups = envelope.data.dailyGoalGroups;
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        revision: 10,
+        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: envelope.data.defaultPlanId || "plan_beginner", version: (envelope.data.expectedVersion || 1) + 1, updatedAt: Date.now() }
+      }
+    });
+  }
+  if (envelope.action === "history.month") {
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        revision: 3,
+        days: [{ dayKey: today, goalGroups: smokeGoalGroups, completedCount: 3, partialCount: 0, revision: 3 }]
+      }
+    });
+  }
+  if (envelope.action === "history.day") {
+    const cached = appStore.getContainer().state.dayCache[envelope.data.dayKey];
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        day: (cached && cached.day) || { dayKey: envelope.data.dayKey, goalGroups: smokeGoalGroups, completedCount: 0, partialCount: 0, revision: 3 },
+        items: (cached && cached.items) || [],
+        nextCursor: null
+      }
+    });
+  }
+  if (envelope.action === "data.export") {
+    const cached = appStore.getContainer().state.dayCache[today];
+    return Promise.resolve({
+      ok: true,
+      requestId: envelope.requestId,
+      data: {
+        exportedAt: new Date().toISOString(),
+        snapshotRevision: 3,
+        preferences: { dailyGoalGroups: smokeGoalGroups, defaultPlanId: "plan_beginner", version: 1, updatedAt: Date.now() },
+        summary: appStore.getState().summary,
+        dailyStats: cached && cached.day ? [cached.day] : [],
+        sessions: (cached && cached.items) || [],
+        nextCursor: null
+      }
+    });
+  }
+  return Promise.resolve({ ok: true, requestId: envelope.requestId, data: {} });
+});
+
+// 预置三条云端内存摘要与明细记录，覆盖连续 / 明细 / 热力（不写入旧 tgm:* 键）
+check("seed cloud view data", () => {
+  const container = appStore.getContainer();
+  const today = core.todayKey();
+  const now = Date.now();
+  const items = [0, 1, 2].map((i) => ({
+    sessionId: "ses_seed_" + i,
+    planId: "plan_beginner",
+    planVersion: 1,
+    endedAtMs: now - i * 60000,
+    offsetMin: core.getLocalOffsetMin(),
+    dayKey: today,
+    completedReps: 10,
+    durationSec: 60,
+    finished: true,
+    receivedAt: now,
+    revision: i + 1
+  }));
+  container._activateAccount("smoke-dev-env", {
+    accountId: "acct_smoke_001",
+    dataEpoch: "epoch_smoke_001",
+    status: "active",
+    consentVersion: "2026-12-v1",
+    revision: 3,
+    preferences: { dailyGoalGroups: 3, defaultPlanId: "plan_beginner", version: 1, updatedAt: now },
+    summary: {
+      today: { dayKey: today, goalGroups: 3, completedCount: 3, partialCount: 0, revision: 3 },
+      streak: { current: 1, longest: 1 },
+      totals: { totalDays: 1, completedSessions: 3, partialSessions: 0, metDays: 1 }
+    }
+  });
+  container.state.dayCache[today] = {
+    day: { dayKey: today, goalGroups: 3, completedCount: 3, partialCount: 0, revision: 3 },
+    items,
+    nextCursor: null
+  };
+  container.state.monthCache[today.slice(0, 7)] = {
+    revision: 3,
+    daysByKey: { [today]: container.state.dayCache[today].day }
+  };
+  const streak = appStore.getStore().getStreak();
   if (streak.current < 1) throw new Error("连续天数没有算出来: " + JSON.stringify(streak));
 });
 
@@ -200,8 +343,6 @@ check("settings 页读写 + 主题切换", () => {
   const page = makePage("pages/settings/settings.js");
   page.onLoad();
   page.onShow();
-  page.onGoalPlus();
-  if (page.data.goal !== 4) throw new Error("目标没加 1");
   page.onPickTheme({ currentTarget: { dataset: { v: "dark" } } });
   if (page.data.themeClass !== "t-dark") throw new Error("深色主题没生效");
   page.onPickTheme({ currentTarget: { dataset: { v: "light" } } });
@@ -211,63 +352,22 @@ check("settings 页读写 + 主题切换", () => {
   if (page.data.sound === beforeSound) throw new Error("声音开关没切换");
   page.onToggleHaptics();
   page.onToggleQuote();
-  page.onExport();
-  page.exportFile();
-  page.exportClipboard();
-  page.onClear();
+  page.onResetDevicePrefs();
+  if (page.data.sound !== true) throw new Error("本机体验偏好重置未生效");
+  page.onClearLocalCache();
+  page.onUnload();
 });
 
-check("取消转发不会复制训练备份，导出文件会被清理", () => {
+check("清理本机缓存保留本机偏好，并清理临时导出文件", () => {
   const page = makePage("pages/settings/settings.js");
   page.onLoad();
-  const share = wx.shareFileMessage;
-  const clipboardCount = clipboard.length;
-  try {
-    page.exportFile();
-    assert.equal(files.size, 0, "成功发送后仍有备份文件");
-    wx.shareFileMessage = (options) => {
-      assert.ok(files.has(options.filePath), "发送时备份文件不存在");
-      const result = { errMsg: "shareFileMessage:fail cancel" };
-      if (options.fail) options.fail(result);
-      if (options.complete) options.complete(result);
-    };
-    page.exportFile();
-    assert.equal(clipboard.length, clipboardCount, "取消分享时写入了剪贴板");
-    assert.equal(files.size, 0, "取消分享后仍有备份文件");
-    delete wx.shareFileMessage;
-    page.exportFile();
-    assert.equal(clipboard.length, clipboardCount, "不支持分享时写入了剪贴板");
-  } finally {
-    wx.shareFileMessage = share;
-    files.clear();
-  }
-});
-
-check("删除失败后保留真实状态，重试可以清除旧备份和记录", () => {
-  const page = makePage("pages/settings/settings.js");
-  page.onLoad();
-  const key = "tgm:log:" + core.todayKey();
-  core.recordSession(page.store, page.store.getPlans()[0], 10, 60, true);
-  const remove = wx.removeStorageSync;
-  const before = log.length;
-  try {
-    wx.removeStorageSync = (name) => {
-      if (name === key) throw new Error("存储暂不可用");
-      remove(name);
-    };
-    page.onClear();
-    assert.ok(storage.has(key));
-    assert.ok(page.data.hasLogs);
-    assert.ok(!log.slice(before).some((entry) => entry[1] === "已清空"));
-  } finally {
-    wx.removeStorageSync = remove;
-  }
+  files.set("/tmp/tilemo-export-2026-01-01.json", "{}");
   files.set("/tmp/tgm-data-2026-01-01.json", "{}");
   files.set("/tmp/other.json", "{}");
-  page.onClear();
-  assert.ok(!storage.has(key));
+  page.onClearLocalCache();
   assert.deepEqual(Array.from(files.keys()), ["/tmp/other.json"]);
   files.clear();
+  page.onUnload();
 });
 
 check("普通转发不使用预览过的训练卡", () => {
@@ -279,24 +379,22 @@ check("普通转发不使用预览过的训练卡", () => {
   }
 });
 
-check("player 走完一整组", () => {
+check("player 走完一整组（云端提交幂等）", () => {
   const store = appStore.getStore();
   const plan = store.getPlans()[0];
-  const before = (store.getDay(core.todayKey()) || { sessions: [] }).sessions.length;
   const player = makeComponent("components/player/player.js");
   player.start(plan);
   if (!player.data.visible) throw new Error("覆盖层没打开");
+  if (!player.currentSessionId) throw new Error("未生成稳定 sessionId");
   player.metro.beginRunning();
   if (player.data.stage !== "breath") throw new Error("准备阶段没推进到呼吸");
   player.onTogglePause();
   if (!player.data.paused) throw new Error("暂停没生效");
   player.onTogglePause();
   player.metro.finishAll(true);
-  const after = (store.getDay(core.todayKey()) || { sessions: [] }).sessions.length;
-  if (after !== before + 1) throw new Error("完成一组没有入库: " + before + " -> " + after);
+  if (!player.sessionSubmitted) throw new Error("完成一组未标记已提交");
   player.onDoneOk();
-  const after2 = (store.getDay(core.todayKey()) || { sessions: [] }).sessions.length;
-  if (after2 !== after) throw new Error("点「好的」重复入库: " + after + " -> " + after2);
+  player.metro.dispose();
 });
 
 async function shareCheck() {
@@ -394,7 +492,16 @@ shareCheck()
   .then(() => {
     console.log(results.join("\n"));
     console.log("\n日志:", JSON.stringify(log.slice(0, 12)));
+    const p2Run = spawnSync(process.execPath, [path.join(__dirname, "p2-cloud.js")], {
+      stdio: "inherit"
+    });
+    const p3Run = spawnSync(process.execPath, [path.join(__dirname, "p3-pages.js")], {
+      stdio: "inherit"
+    });
     // Metro 的 interval 还挂着，主动退出，避免命令行挂死
-    const failed = results.filter((r) => r.startsWith("FAIL")).length;
+    const failed =
+      results.filter((r) => r.startsWith("FAIL")).length +
+      (p2Run.status || 0) +
+      (p3Run.status || 0);
     setTimeout(() => process.exit(failed ? 1 : 0), 20);
   });

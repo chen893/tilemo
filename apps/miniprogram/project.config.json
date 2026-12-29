@@ -19,5 +19,6 @@
   "compileType": "miniprogram",
   "appid": "touristappid",
   "projectname": "tilemo",
-  "miniprogramRoot": "./"
+  "miniprogramRoot": "./",
+  "cloudfunctionRoot": "../../cloud/functions/"
 }

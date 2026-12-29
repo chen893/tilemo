@@ -39,6 +39,8 @@ Component({
     progressPct: 0,
     phaseSec: 1,
     doneSub: "",
+    saveState: "idle",
+    saveStatusText: "",
     paused: false
   },
 
@@ -46,6 +48,9 @@ Component({
     attached: function () {
       this.metro = null;
       this.currentPlan = null;
+      this.currentSessionId = "";
+      this.sessionSubmitted = false;
+      this.sessionRunSeq = 0;
       this.unsubscribe = null;
       this.lastPhase = "";
       this.pendingMilestone = null;
@@ -86,15 +91,7 @@ Component({
       var self = this;
       this.metro = new core.Metro({
         onRecord: function (plan, reps, dur, finished) {
-          var store = appStore.getStore();
-          var prev = store.getStreak().current || 0;
-          core.recordSession(store, plan, reps, dur, finished);
-          self.pendingMilestone = null;
-          if (finished) {
-            var next = store.getStreak().current || 0;
-            var hit = core.detectStreakMilestone(prev, next);
-            if (hit) self.pendingMilestone = hit;
-          }
+          self._handleSessionRecord(plan, reps, dur, finished);
         },
         onAfterClose: function (completion) {
           var milestone = self.pendingMilestone;
@@ -102,7 +99,14 @@ Component({
           self.pendingMilestone = null;
           self.wantShare = "";
           self.stopPandaLoop();
-          self.setData({ visible: false, paused: false, doneSub: "", doneSummary: "" });
+          self.setData({
+            visible: false,
+            paused: false,
+            doneSub: "",
+            doneSummary: "",
+            saveState: "idle",
+            saveStatusText: ""
+          });
           self.setTabBarHidden(false);
           self.triggerEvent("close", {
             finished: !!completion,
@@ -114,11 +118,145 @@ Component({
       return this.metro;
     },
 
+    // 仅在最终结束回调执行一次：准备阶段取消、0 次动作、关闭弹窗/返回/分享均不重复提交。
+    _handleSessionRecord: function (plan, reps, dur, finished) {
+      if (this.sessionSubmitted) return;
+      var completedReps = Math.round(Number(reps || 0));
+      if (!plan || completedReps < 1) return;
+
+      this.sessionSubmitted = true;
+      this.pendingMilestone = null;
+
+      var totalReps = (plan.reps || 0) * (plan.sets || 1);
+      var isFinished = !!finished && completedReps >= totalReps;
+      var endedAtMs = Date.now();
+      var offsetMin = core.getLocalOffsetMin(new Date(endedAtMs));
+      var durationSec = Math.max(1, Math.round(Number(dur || 1)));
+      var sessionId = this.currentSessionId || core.generateSessionId();
+      this.currentSessionId = sessionId;
+
+      // T01：未开启云端记录时可正常体验节拍训练，但不入队、不发云请求、不持久化训练记录。
+      if (!appStore.isCloudRecordingEnabled()) {
+        this.setData({
+          saveState: "completed_local",
+          saveStatusText: "已完成训练（未开启云端记录，本次不保存）"
+        });
+        return;
+      }
+
+      var payload = {
+        sessionId: sessionId,
+        planId: plan.id,
+        planVersion: plan.planVersion || 1,
+        endedAtMs: endedAtMs,
+        offsetMin: offsetMin,
+        completedReps: completedReps,
+        durationSec: durationSec,
+        finished: isFinished
+      };
+      this.lastSubmittedPayload = payload;
+
+      var self = this;
+      var runSeq = this.sessionRunSeq;
+      this.setData({
+        saveState: "saving",
+        saveStatusText: "正在保存到云端…"
+      });
+
+      this.lastSubmitPromise = appStore.submitSession(payload).then(function (res) {
+        if (runSeq !== self.sessionRunSeq) return res;
+        if (res && res.ok && res.state === "saved_cloud") {
+          if (isFinished && res.milestone) {
+            self.pendingMilestone = res.milestone;
+          }
+          var prog = appStore.getTodayProgress(appStore.getStore());
+          self.setData({
+            saveState: "saved_cloud",
+            saveStatusText: "已保存到云端",
+            doneSummary: "今日 " + prog.done + " / " + prog.goal + " 组"
+          });
+          return res;
+        }
+        if (res && res.state === "queued_offline") {
+          self.setData({
+            saveState: "queued_offline",
+            saveStatusText: "已暂存，联网后提交"
+          });
+          return res;
+        }
+        var errMsg =
+          res && res.error && res.error.message ? res.error.message : "暂存失败或保存失败，请稍后重试";
+        self.setData({
+          saveState: "save_failed",
+          saveStatusText: errMsg
+        });
+        return res;
+      });
+    },
+
+    onRetrySave: function () {
+      var self = this;
+      if (!this.currentSessionId || !appStore.isCloudRecordingEnabled()) return;
+      var runSeq = this.sessionRunSeq;
+      this.setData({
+        saveState: "saving",
+        saveStatusText: "正在重新提交到云端…"
+      });
+      var hasOutboxItem = false;
+      var snap = appStore.getState().outbox;
+      if (snap && Array.isArray(snap.items)) {
+        for (var i = 0; i < snap.items.length; i++) {
+          if (snap.items[i].sessionId === this.currentSessionId) {
+            hasOutboxItem = true;
+            break;
+          }
+        }
+      }
+      var req = hasOutboxItem
+        ? appStore.retryOutboxItem(this.currentSessionId)
+        : this.lastSubmittedPayload
+          ? appStore.submitSession(this.lastSubmittedPayload)
+          : Promise.resolve({ ok: false, error: { message: "无可重试记录" } });
+
+      this.lastSubmitPromise = req.then(function (res) {
+        if (runSeq !== self.sessionRunSeq) return res;
+        if (res && res.ok && (res.state === "saved_cloud" || res.data)) {
+          var prog = appStore.getTodayProgress(appStore.getStore());
+          self.setData({
+            saveState: "saved_cloud",
+            saveStatusText: "已保存到云端",
+            doneSummary: "今日 " + prog.done + " / " + prog.goal + " 组"
+          });
+          return res;
+        }
+        if (res && res.state === "queued_offline") {
+          self.setData({
+            saveState: "queued_offline",
+            saveStatusText: "已暂存，联网后提交"
+          });
+          return res;
+        }
+        var errMsg =
+          res && res.error && res.error.message ? res.error.message : "暂存失败或保存失败，请稍后重试";
+        self.setData({
+          saveState: "save_failed",
+          saveStatusText: errMsg
+        });
+        return res;
+      });
+      return this.lastSubmitPromise;
+    },
+
     start: function (plan) {
       if (!plan) return;
       var metro = this.ensureMetro();
       var self = this;
       this.currentPlan = plan;
+      // 每次开始训练生成稳定随机 sessionId，同一次训练（含暂停/继续）全程复用。
+      this.currentSessionId = core.generateSessionId();
+      this.sessionSubmitted = false;
+      this.sessionRunSeq += 1;
+      this.lastSubmitPromise = null;
       this.lastPhase = "";
       this.pendingMilestone = null;
       this.settings = appStore.getStore().getSettings();
@@ -135,6 +273,8 @@ Component({
         paused: false,
         doneSub: "",
         doneSummary: "",
+        saveState: "idle",
+        saveStatusText: "",
         planSummary: plan.name + " · " + core.formatPlanDuration(plan),
         planDetail:
           "收紧 " +
