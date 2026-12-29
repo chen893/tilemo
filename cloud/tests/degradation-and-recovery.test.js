@@ -4,6 +4,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { loadConfig } = require("../functions/tilemoApi/config");
+const { MemoryDb } = require("../functions/tilemoApi/src/repository/memory-db");
+const { CloudBaseCleanupDb } = require("../functions/tilemoCleanup/index");
 const {
   rebuildDailyStats,
   replayDeletionManifest
@@ -756,4 +758,384 @@ test("T13：备份恢复演练先重放 deletion_jobs 清单，彻底清除复�
   assert.equal(dayB.ok, true);
   assert.equal(dayB.data.items.length, 1);
   assert.equal(dayB.data.items[0].sessionId, "ses_t13_b_1");
+});
+
+test("T13：rebuildDailyStats 365 天差异计算与分块提交回归（零 skip、零逐日 tx.getDoc、有界事务操作数）", async () => {
+  const userId = "u_rebuild_365";
+  const dataEpoch = "ep_365";
+  const startMs = Date.UTC(2026, 0, 1);
+
+  const dayKeyAt = (index) => new Date(startMs + index * 86400000).toISOString().slice(0, 10);
+
+  async function seed365Days({ includePrefs = true, includeStats = true } = {}) {
+    const db = new MemoryDb();
+    await db.setDoc("accounts", `acc:${userId}`, {
+      userId,
+      dataEpoch,
+      status: "active",
+      revision: 1000
+    });
+    if (includePrefs) {
+      await db.setDoc("preferences", `pref:${userId}:${dataEpoch}`, {
+        userId,
+        dataEpoch,
+        dailyGoalGroups: 5,
+        version: 2
+      });
+    }
+    for (let i = 0; i < 365; i += 1) {
+      const dk = dayKeyAt(i);
+      const finished = i % 5 !== 0;
+      await db.setDoc("sessions", `ses:${userId}:${dataEpoch}:s_${String(i).padStart(3, "0")}`, {
+        userId,
+        dataEpoch,
+        dayKey: dk,
+        sessionId: `s_${String(i).padStart(3, "0")}`,
+        finished
+      });
+      if (includeStats) {
+        await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:${dk}`, {
+          userId,
+          dataEpoch,
+          dayKey: dk,
+          goalGroups: 3,
+          completedCount: finished ? 1 : 0,
+          partialCount: finished ? 0 : 1,
+          revision: 900
+        });
+      }
+    }
+    return db;
+  }
+
+  function instrumentDb(db) {
+    const metrics = {
+      queryCount: 0,
+      skipQueries: 0,
+      queryOrderBys: [],
+      inFlightCollections: new Set(),
+      sawConcurrentSessionsAndStats: false,
+      txCount: 0,
+      txGetAccountCount: 0,
+      txGetDailyStatsCount: 0,
+      txSetCount: 0,
+      txDeleteCount: 0,
+      opsPerTx: [],
+      maxOpsPerTx: 0
+    };
+
+    const wrapped = Object.create(db);
+    wrapped.query = async (collection, options) => {
+      metrics.queryCount += 1;
+      if (options && options.skip !== undefined) {
+        metrics.skipQueries += 1;
+      }
+      metrics.queryOrderBys.push(options ? options.orderBy : undefined);
+      metrics.inFlightCollections.add(collection);
+      if (metrics.inFlightCollections.has("sessions") && metrics.inFlightCollections.has("daily_stats")) {
+        metrics.sawConcurrentSessionsAndStats = true;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      try {
+        return await db.query(collection, options);
+      } finally {
+        metrics.inFlightCollections.delete(collection);
+      }
+    };
+
+    wrapped.runTransaction = async (fn) => {
+      metrics.txCount += 1;
+      let ops = 0;
+      return db.runTransaction(async (tx) => {
+        const wtx = {
+          getDoc: async (collection, id) => {
+            ops += 1;
+            if (collection === "accounts") metrics.txGetAccountCount += 1;
+            if (collection === "daily_stats") metrics.txGetDailyStatsCount += 1;
+            return tx.getDoc(collection, id);
+          },
+          setDoc: async (collection, id, data) => {
+            ops += 1;
+            metrics.txSetCount += 1;
+            return tx.setDoc(collection, id, data);
+          },
+          deleteDoc: async (collection, id) => {
+            ops += 1;
+            metrics.txDeleteCount += 1;
+            return tx.deleteDoc(collection, id);
+          }
+        };
+        const res = await fn(wtx);
+        metrics.opsPerTx.push(ops);
+        if (ops > metrics.maxOpsPerTx) metrics.maxOpsPerTx = ops;
+        return res;
+      });
+    };
+
+    return { wrapped, metrics };
+  }
+
+  // 场景 1：0 脏日 + 0 孤立日 -> 1 次校验事务、共 1 次事务操作、0 次逐日 tx.getDoc、0 次 skip
+  {
+    const db = await seed365Days();
+    const { wrapped, metrics } = instrumentDb(db);
+    const res = await rebuildDailyStats(
+      { db: wrapped, userId, dataEpoch },
+      { triggerSource: "internal_admin" }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.rebuiltCount, 365);
+    assert.equal(res.removedOrphanCount, 0);
+    assert.equal(res.days.length, 365);
+    assert.equal(metrics.skipQueries, 0);
+    assert.equal(metrics.sawConcurrentSessionsAndStats, true, "应并发拉取 sessions 与 daily_stats");
+    for (const orderBy of metrics.queryOrderBys) {
+      assert.deepEqual(orderBy, [["_id", "asc"]]);
+    }
+    assert.equal(metrics.txCount, 1);
+    assert.equal(metrics.txGetAccountCount, 1);
+    assert.equal(metrics.txGetDailyStatsCount, 0);
+    assert.equal(metrics.txSetCount, 0);
+    assert.equal(metrics.txDeleteCount, 0);
+    assert.equal(metrics.maxOpsPerTx, 1);
+  }
+
+  // 场景 2：5 脏日 + 2 孤立日 -> 1 次事务、共 8 次事务操作（1 读账户 + 5 写 + 2 删），保留合法快照并回退非法 goalGroups
+  {
+    const db = await seed365Days();
+    for (let i = 0; i < 4; i += 1) {
+      const dk = dayKeyAt(i);
+      await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:${dk}`, {
+        userId,
+        dataEpoch,
+        dayKey: dk,
+        goalGroups: 3,
+        completedCount: 99,
+        partialCount: 0,
+        revision: 900
+      });
+    }
+    // 第 5 个脏日具有非法 goalGroups=0，应回退到偏好 dailyGoalGroups=5
+    const invalidGoalDk = dayKeyAt(4);
+    await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:${invalidGoalDk}`, {
+      userId,
+      dataEpoch,
+      dayKey: invalidGoalDk,
+      goalGroups: 0,
+      completedCount: 1,
+      partialCount: 0,
+      revision: 900
+    });
+    // 2 个孤立日汇总
+    await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:2025-12-30`, {
+      userId,
+      dataEpoch,
+      dayKey: "2025-12-30",
+      goalGroups: 3,
+      completedCount: 2,
+      partialCount: 0,
+      revision: 900
+    });
+    await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:2025-12-31`, {
+      userId,
+      dataEpoch,
+      dayKey: "2025-12-31",
+      goalGroups: 3,
+      completedCount: 1,
+      partialCount: 0,
+      revision: 900
+    });
+
+    const { wrapped, metrics } = instrumentDb(db);
+    const res = await rebuildDailyStats(
+      { db: wrapped, userId, dataEpoch },
+      { triggerSource: "internal_admin" }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.rebuiltCount, 365);
+    assert.equal(res.removedOrphanCount, 2);
+    assert.equal(metrics.skipQueries, 0);
+    assert.equal(metrics.txCount, 1);
+    assert.equal(metrics.txGetAccountCount, 1);
+    assert.equal(metrics.txGetDailyStatsCount, 0);
+    assert.equal(metrics.txSetCount, 5);
+    assert.equal(metrics.txDeleteCount, 2);
+    assert.equal(metrics.maxOpsPerTx, 8);
+
+    const fixedValidGoal = await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:${dayKeyAt(1)}`);
+    assert.equal(fixedValidGoal.goalGroups, 3, "合法历史 goalGroups=3 快照不得被偏好 5 覆盖");
+    assert.equal(fixedValidGoal.completedCount, 1);
+    const fixedInvalidGoal = await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:${invalidGoalDk}`);
+    assert.equal(fixedInvalidGoal.goalGroups, 5, "非法 goalGroups 应回退到偏好 dailyGoalGroups=5");
+    assert.equal(await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:2025-12-30`), null);
+    assert.equal(await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:2025-12-31`), null);
+  }
+
+  // 场景 3：365 脏日 + 0 孤立日（且缺少 preferences 时回退 DEFAULT_GOAL_GROUPS=3）-> 19 个分块事务，每块 <= 21 次操作
+  {
+    const db = await seed365Days({ includePrefs: false, includeStats: false });
+    const { wrapped, metrics } = instrumentDb(db);
+    const res = await rebuildDailyStats(
+      { db: wrapped, userId, dataEpoch },
+      { triggerSource: "internal_admin" }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.rebuiltCount, 365);
+    assert.equal(res.removedOrphanCount, 0);
+    assert.equal(metrics.skipQueries, 0);
+    assert.equal(metrics.txCount, 19);
+    assert.equal(metrics.txGetAccountCount, 19);
+    assert.equal(metrics.txGetDailyStatsCount, 0);
+    assert.equal(metrics.txSetCount, 365);
+    assert.equal(metrics.txDeleteCount, 0);
+    assert.equal(metrics.maxOpsPerTx, 21);
+    for (const ops of metrics.opsPerTx) {
+      assert.ok(ops <= 21, `单个分块事务操作数 ${ops} 不应超过 21`);
+    }
+    assert.equal(db.count("daily_stats"), 365);
+    const sampleDay = await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:${dayKeyAt(10)}`);
+    assert.equal(sampleDay.goalGroups, 3, "无偏好且无历史汇总时应回退 DEFAULT_GOAL_GROUPS=3");
+  }
+});
+
+test("T13：rebuildDailyStats 分块事务间隙发生并发写入时抛出 REVISION_CONFLICT 且重跑幂等收敛", async () => {
+  const db = new MemoryDb();
+  const userId = "u_chunk_conflict";
+  const dataEpoch = "ep_chunk";
+  const startMs = Date.UTC(2026, 0, 1);
+  const dayKeyAt = (index) => new Date(startMs + index * 86400000).toISOString().slice(0, 10);
+
+  await db.setDoc("accounts", `acc:${userId}`, {
+    userId,
+    dataEpoch,
+    status: "active",
+    revision: 100
+  });
+  await db.setDoc("preferences", `pref:${userId}:${dataEpoch}`, {
+    userId,
+    dataEpoch,
+    dailyGoalGroups: 4,
+    version: 1
+  });
+
+  // 45 个缺失汇总的脏日 -> 按默认 20 分块需要 3 个事务（20 + 20 + 5）
+  for (let i = 0; i < 45; i += 1) {
+    const dk = dayKeyAt(i);
+    await db.setDoc("sessions", `ses:${userId}:${dataEpoch}:s_${String(i).padStart(3, "0")}`, {
+      userId,
+      dataEpoch,
+      dayKey: dk,
+      sessionId: `s_${String(i).padStart(3, "0")}`,
+      finished: true
+    });
+  }
+
+  // 在第 1 块提交后、第 2 块执行前，模拟并发新写入推进 revision=101 并写入第 25 天的新计数
+  const concurrentDk = dayKeyAt(25);
+  let txCallIndex = 0;
+  const conflictDb = Object.create(db);
+  conflictDb.runTransaction = async (fn) => {
+    txCallIndex += 1;
+    if (txCallIndex === 2) {
+      await db.setDoc("accounts", `acc:${userId}`, {
+        userId,
+        dataEpoch,
+        status: "active",
+        revision: 101
+      });
+      await db.setDoc("sessions", `ses:${userId}:${dataEpoch}:s_concurrent_extra`, {
+        userId,
+        dataEpoch,
+        dayKey: concurrentDk,
+        sessionId: "s_concurrent_extra",
+        finished: true
+      });
+      await db.setDoc("daily_stats", `day:${userId}:${dataEpoch}:${concurrentDk}`, {
+        userId,
+        dataEpoch,
+        dayKey: concurrentDk,
+        goalGroups: 4,
+        completedCount: 2,
+        partialCount: 0,
+        revision: 101
+      });
+    }
+    return db.runTransaction(fn);
+  };
+
+  await assert.rejects(
+    () => rebuildDailyStats({ db: conflictDb, userId, dataEpoch }, { triggerSource: "internal_admin" }),
+    (err) => err && err.code === "REVISION_CONFLICT"
+  );
+
+  // 第 25 天并发新写入未被旧分块覆盖
+  const afterConflictDay = await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:${concurrentDk}`);
+  assert.equal(afterConflictDay.completedCount, 2);
+  assert.equal(afterConflictDay.revision, 101);
+
+  // 重新执行 rebuildDailyStats：跳过已干净的 20 天与第 25 天，仅补写剩余 24 天（2 个分块事务）
+  let retryTxCount = 0;
+  let retrySetCount = 0;
+  const retryDb = Object.create(db);
+  retryDb.runTransaction = async (fn) => {
+    retryTxCount += 1;
+    return db.runTransaction(async (tx) => {
+      const wtx = {
+        getDoc: (col, id) => tx.getDoc(col, id),
+        setDoc: (col, id, data) => {
+          retrySetCount += 1;
+          return tx.setDoc(col, id, data);
+        },
+        deleteDoc: (col, id) => tx.deleteDoc(col, id)
+      };
+      return fn(wtx);
+    });
+  };
+
+  const retryRes = await rebuildDailyStats(
+    { db: retryDb, userId, dataEpoch },
+    { triggerSource: "internal_admin" }
+  );
+  assert.equal(retryRes.ok, true);
+  assert.equal(retryRes.checkedRevision, 101);
+  assert.equal(retryRes.rebuiltCount, 45);
+  assert.equal(retrySetCount, 24, "应跳过已提交的 20 天与已一致的并发写入日，仅写剩余 24 天");
+  assert.equal(retryTxCount, 2);
+  assert.equal(db.count("daily_stats"), 45);
+  const finalConcurrentDay = await db.getDoc("daily_stats", `day:${userId}:${dataEpoch}:${concurrentDk}`);
+  assert.equal(finalConcurrentDay.completedCount, 2);
+});
+
+test("CloudBaseCleanupDb._buildWhere 正确转换 $gt/$gte/$lt/$lte/$in 及复合条件", () => {
+  const mockCommand = {
+    gt: (v) => ({ op: "gt", v }),
+    gte: (v) => ({ op: "gte", v }),
+    lt: (v) => ({ op: "lt", v }),
+    lte: (v) => ({ op: "lte", v }),
+    in: (v) => ({ op: "in", v }),
+    and: (parts) => ({ op: "and", parts })
+  };
+  const cleanupDb = new CloudBaseCleanupDb({ command: mockCommand });
+
+  const where = cleanupDb._buildWhere({
+    userId: "u_1",
+    _id: { $gt: "doc_50" },
+    state: { $in: ["pending", "running"] },
+    expiresAt: { $lte: 2000 },
+    range: { $gte: 10, $lt: 20 }
+  });
+
+  assert.deepEqual(where, {
+    userId: "u_1",
+    _id: { op: "gt", v: "doc_50" },
+    state: { op: "in", v: ["pending", "running"] },
+    expiresAt: { op: "lte", v: 2000 },
+    range: {
+      op: "and",
+      parts: [
+        { op: "gte", v: 10 },
+        { op: "lt", v: 20 }
+      ]
+    }
+  });
 });
