@@ -94,6 +94,9 @@ Page({
 
   onLoad: function () {
     var self = this;
+    this._pageVisible = true;
+    this._stateDirty = false;
+    this._hasRendered = false;
     this.store = appStore.getStore();
     var s = this.store.getSettings();
     this.setData(theme.apply(s.theme));
@@ -102,7 +105,12 @@ Page({
       if (cur.theme === "system") self.setData(theme.apply("system"));
     });
     this.unsubscribeStore = appStore.subscribe(function (state) {
-      self.renderFromState(state);
+      if (self._pageVisible || state.historyMasked || state.accountStatus !== "active") {
+        self._stateDirty = false;
+        self.renderFromState(state);
+      } else {
+        self._stateDirty = true;
+      }
     });
   },
 
@@ -112,14 +120,28 @@ Page({
   },
 
   onShow: function () {
+    this._pageVisible = true;
     try {
       backup.removeInactive();
     } catch (e) {
       // 清理失败时下次进入设置或主动清理缓存会重试
     }
     var state = appStore.getState();
-    this.setData(theme.apply(state.devicePrefs.theme));
-    this.renderFromState(state);
+    var nextTheme = theme.apply(state.devicePrefs.theme);
+    var themeChanged =
+      nextTheme.themeClass !== this.data.themeClass ||
+      nextTheme.themeMode !== this.data.themeMode;
+    if (themeChanged) {
+      this.setData(nextTheme);
+    }
+    if (this._stateDirty || themeChanged || !this._hasRendered) {
+      this._stateDirty = false;
+      this.renderFromState(state);
+    }
+  },
+
+  onHide: function () {
+    this._pageVisible = false;
   },
 
   refresh: function () {
@@ -127,6 +149,7 @@ Page({
   },
 
   renderFromState: function (state) {
+    this._hasRendered = true;
     var st = state || appStore.getState();
     var store = this.store || appStore.getStore();
     var plans = store.getPlans();
@@ -227,7 +250,6 @@ Page({
           prefError: "",
           goalNotice: goalNotice
         });
-        self.renderFromState(appStore.getState());
         return res;
       }
 
@@ -243,7 +265,6 @@ Page({
           },
           prefError: "检测到云端偏好已被其他设备更新，请核对最新值后重新提交。"
         });
-        self.renderFromState(appStore.getState());
         return res;
       }
 
@@ -251,7 +272,6 @@ Page({
       var errMsg =
         res && res.error && res.error.message ? res.error.message : "偏好保存失败，已保留原确认值。";
       self.setData({ prefError: errMsg });
-      self.renderFromState(appStore.getState());
       wx.showToast({ title: errMsg, icon: "none" });
       return res;
     });
@@ -290,7 +310,6 @@ Page({
   saveDevicePrefs: function (patch) {
     try {
       var next = appStore.updateDevicePrefs(patch);
-      this.renderFromState(appStore.getState());
       return next;
     } catch (e) {
       wx.showToast({ title: "本机存储空间不足，偏好未能保存", icon: "none" });
@@ -320,7 +339,6 @@ Page({
   onResetDevicePrefs: function () {
     var next = appStore.resetDevicePrefs();
     this.setData(theme.apply(next.theme));
-    this.renderFromState(appStore.getState());
     wx.showToast({ title: "已重置本机体验偏好", icon: "none" });
   },
 
@@ -419,7 +437,6 @@ Page({
     try {
       backup.removeInactive();
       appStore.clearLocalCache();
-      this.renderFromState(appStore.getState());
       wx.showToast({ title: "已清理本机缓存", icon: "none" });
       return { ok: true };
     } catch (e) {
@@ -445,7 +462,6 @@ Page({
       success: function (res) {
         if (!res.confirm) return;
         appStore.discardPendingOutbox();
-        self.renderFromState(appStore.getState());
         wx.showToast({ title: "已丢弃待提交项", icon: "none" });
       }
     });

@@ -47,6 +47,9 @@ Page({
 
   onLoad: function () {
     var self = this;
+    this._pageVisible = true;
+    this._stateDirty = false;
+    this._hasRendered = false;
     this.store = appStore.getStore();
     var s = this.store.getSettings();
     this.setData(themeFields(s.theme));
@@ -55,7 +58,12 @@ Page({
       if (cur.theme === "system") self.setData(themeFields("system"));
     });
     this.unsubscribeStore = appStore.subscribe(function (state) {
-      self.renderFromState(state);
+      if (self._pageVisible || state.historyMasked || state.accountStatus !== "active") {
+        self._stateDirty = false;
+        self.renderFromState(state);
+      } else {
+        self._stateDirty = true;
+      }
     });
   },
 
@@ -66,13 +74,23 @@ Page({
 
   onShow: function () {
     var self = this;
+    this._pageVisible = true;
     var state = appStore.getState();
-    this.setData(themeFields(state.devicePrefs.theme));
-    this.renderFromState(state);
+    var nextTheme = themeFields(state.devicePrefs.theme);
+    var themeChanged =
+      nextTheme.themeClass !== this.data.themeClass ||
+      nextTheme.themeMode !== this.data.themeMode ||
+      nextTheme.shareIcon !== this.data.shareIcon;
+    if (themeChanged) {
+      this.setData(nextTheme);
+    }
+    if (this._stateDirty || themeChanged || !this._hasRendered) {
+      this._stateDirty = false;
+      this.renderFromState(state);
+    }
     if (state.historyMasked) {
       return appStore.verifyOnShow().then(function (res) {
         var next = appStore.getState();
-        self.renderFromState(next);
         if (next.accountStatus === "active" && !next.historyMasked) {
           self._ensureRecentMonths();
         }
@@ -85,6 +103,7 @@ Page({
   },
 
   onHide: function () {
+    this._pageVisible = false;
     var p = this.selectComponent("#player");
     if (p) p.pauseIfRunning();
     appStore.setHistoryMasked(true);
@@ -109,6 +128,7 @@ Page({
   },
 
   renderFromState: function (state) {
+    this._hasRendered = true;
     var st = state || appStore.getState();
     var store = this.store || appStore.getStore();
     var devicePrefs = st.devicePrefs || store.getSettings();

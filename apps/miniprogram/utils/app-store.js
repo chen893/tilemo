@@ -1160,14 +1160,19 @@ AppStoreContainer.prototype.handleAppShow = function (callOptions) {
 
   var verifyPromise = this.resumeAccount({ autoFlush: true }, callOptions)
     .then(function (res) {
+      var mutated = false;
       if (!res || !res.ok) {
         // 核验失败时严禁解除遮罩并暴露旧会话缓存：清空未核验内存视图，转入可重试异常态
         if (wasMasked && self.state.accountStatus === "active") {
           self._clearAccountMemoryViews("auth_failed", (res && res.error) || null);
+          mutated = true;
         }
       }
+      var unmasked = self.state.historyMasked === true;
       self.setHistoryMasked(false);
-      self.emit();
+      if (mutated && !unmasked) {
+        self.emit();
+      }
       return res;
     })
     .then(

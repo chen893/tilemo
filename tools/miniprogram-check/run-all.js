@@ -107,7 +107,8 @@ function main() {
     { name: "player-canvas", file: "player-canvas.js" },
     { name: "p2-cloud", file: "p2-cloud.js" },
     { name: "p3-pages", file: "p3-pages.js" },
-    { name: "cloud-store-privacy", file: "cloud-store-privacy.js" }
+    { name: "cloud-store-privacy", file: "cloud-store-privacy.js" },
+    { name: "tab-render-gate", file: "tab-render-gate.js" }
   ];
 
   for (const suite of standardSuites) {

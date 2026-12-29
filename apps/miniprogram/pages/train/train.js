@@ -26,6 +26,9 @@ Page({
 
   onLoad: function () {
     var self = this;
+    this._pageVisible = true;
+    this._stateDirty = false;
+    this._hasRendered = false;
     this.store = appStore.getStore();
     var s = this.store.getSettings();
     this.setData(theme.apply(s.theme));
@@ -34,7 +37,12 @@ Page({
       if (cur.theme === "system") self.setData(theme.apply("system"));
     });
     this.unsubscribeStore = appStore.subscribe(function (state) {
-      self.renderFromState(state);
+      if (self._pageVisible || state.historyMasked || state.accountStatus !== "active") {
+        self._stateDirty = false;
+        self.renderFromState(state);
+      } else {
+        self._stateDirty = true;
+      }
     });
   },
 
@@ -44,12 +52,23 @@ Page({
   },
 
   onShow: function () {
+    this._pageVisible = true;
     var state = appStore.getState();
-    this.setData(theme.apply(state.devicePrefs.theme));
-    this.renderFromState(state);
+    var nextTheme = theme.apply(state.devicePrefs.theme);
+    var themeChanged =
+      nextTheme.themeClass !== this.data.themeClass ||
+      nextTheme.themeMode !== this.data.themeMode;
+    if (themeChanged) {
+      this.setData(nextTheme);
+    }
+    if (this._stateDirty || themeChanged || !this._hasRendered) {
+      this._stateDirty = false;
+      this.renderFromState(state);
+    }
   },
 
   onHide: function () {
+    this._pageVisible = false;
     var p = this.selectComponent("#player");
     if (p) p.pauseIfRunning();
   },
@@ -59,6 +78,7 @@ Page({
   },
 
   renderFromState: function (state) {
+    this._hasRendered = true;
     var st = state || appStore.getState();
     var store = this.store || appStore.getStore();
     var raw = store.getPlans();
@@ -137,7 +157,6 @@ Page({
     return Promise.resolve(appStore.updateCloudPreferences({ defaultPlanId: id }))
       .then(function (res) {
         self.setData({ prefSaving: false, savingPlanId: "" });
-        self.renderFromState(appStore.getState());
         if (res && res.ok) {
           self._showToast("已设为默认方案");
           return res;
