@@ -50,6 +50,7 @@ Page({
     this._pageVisible = true;
     this._stateDirty = false;
     this._hasRendered = false;
+    this._lastRenderedDayKey = "";
     this.store = appStore.getStore();
     var s = this.store.getSettings();
     this.setData(themeFields(s.theme));
@@ -84,7 +85,8 @@ Page({
     if (themeChanged) {
       this.setData(nextTheme);
     }
-    if (this._stateDirty || themeChanged || !this._hasRendered) {
+    var dayChanged = core.todayKey() !== this._lastRenderedDayKey;
+    if (this._stateDirty || themeChanged || !this._hasRendered || dayChanged) {
       this._stateDirty = false;
       this.renderFromState(state);
     }
@@ -150,6 +152,7 @@ Page({
     var outbox = st.outbox || { totalCount: 0, syncing: false };
     var days = core.lastDays(7);
     var todayStr = core.todayKey();
+    this._lastRenderedDayKey = todayStr;
 
     var viewState = "idle";
     if (st.historyMasked) {

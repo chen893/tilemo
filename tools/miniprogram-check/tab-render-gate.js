@@ -318,6 +318,118 @@ test("handleAppShow、月/日拉取与设置保存不触发重复广播与重复
   h.unloadAll();
 });
 
+test("首页跨午夜返回 onShow 刷新日期，同日无变更仍跳过渲染", async () => {
+  const h = createHarness();
+  const { appStore, core, pages, stats } = h;
+  await appStore.openAccount({ consented: true });
+
+  pages.home.onLoad();
+  pages.home.onShow();
+  const initialDayKey = core.todayKey();
+  assert.equal(pages.home._lastRenderedDayKey, initialDayKey);
+
+  // 同日且无脏状态、无主题变化时，onShow 跳过 renderFromState
+  stats.home.reset();
+  pages.home.onShow();
+  assert.equal(stats.home.renderCalls, 0, "同日无变更时 home.onShow 不应重复渲染");
+  assert.equal(stats.home.setDataCalls, 0);
+
+  // 模拟跨午夜：core.todayKey 返回次日，即使 _stateDirty 为 false 也应触发 1 次 renderFromState
+  const origTodayKey = core.todayKey;
+  const nextDayKey = initialDayKey === "2099-01-02" ? "2099-01-03" : "2099-01-02";
+  try {
+    core.todayKey = () => nextDayKey;
+    assert.equal(pages.home._stateDirty, false);
+    stats.home.reset();
+    pages.home.onShow();
+    assert.equal(stats.home.renderCalls, 1, "跨午夜返回首页应触发 1 次 renderFromState");
+    assert.ok(stats.home.setDataCalls >= 1);
+    assert.equal(pages.home._lastRenderedDayKey, nextDayKey);
+
+    // 刷新后再次同日 onShow 仍跳过渲染
+    stats.home.reset();
+    pages.home.onShow();
+    assert.equal(stats.home.renderCalls, 0, "跨日刷新后同日再次 onShow 不应重复渲染");
+  } finally {
+    core.todayKey = origTodayKey;
+    h.unloadAll();
+  }
+});
+
+test("history 隐藏态下异步月/日请求回包不向隐藏页发 setData，onShow 返回前台后统一刷新", async () => {
+  const h = createHarness();
+  const { appStore, core, bridge, pages, stats } = h;
+  await appStore.openAccount({ consented: true });
+
+  const nowMs = bridge.getNow();
+  const offsetMin = core.getLocalOffsetMin(new Date(nowMs));
+  const today = core.computeDayKey(nowMs, offsetMin);
+
+  pages.history.onLoad();
+  await pages.history.onShow();
+  await new Promise((r) => setTimeout(r, 10));
+
+  const origLoadMonth = appStore.loadMonth.bind(appStore);
+  const origLoadDay = appStore.loadDay.bind(appStore);
+  let resolveMonth;
+  let resolveDay;
+  appStore.loadMonth = () =>
+    new Promise((resolve) => {
+      resolveMonth = resolve;
+    });
+  appStore.loadDay = () =>
+    new Promise((resolve) => {
+      resolveDay = resolve;
+    });
+
+  try {
+    // 前台发起月/日异步请求（进入 loading 态）
+    const monthPromise = pages.history.fetchCurrentMonth();
+    const dayPromise = pages.history.fetchDayDetail(today, false);
+    assert.equal(pages.history.data.monthLoading, true);
+    assert.equal(pages.history.data.dayLoading, true);
+
+    // 切走标签页：history 进入隐藏态（解除遮罩模拟 active + 隐藏）
+    pages.history.onHide();
+    appStore.setHistoryMasked(false);
+    pages.history._stateDirty = false;
+    stats.history.reset();
+
+    // 在隐藏态下月/日请求分别失败和成功回包：必须 0 次 setData，仅更新内存状态并标记脏位
+    resolveMonth({ ok: false, error: { message: "月历离线失败" } });
+    resolveDay({ ok: true });
+    await Promise.all([monthPromise, dayPromise]);
+
+    assert.equal(stats.history.setDataCalls, 0, "隐藏态下异步月/日回包不应调用 setData");
+    assert.equal(pages.history._stateDirty, true, "隐藏态回包后应标记 _stateDirty");
+    assert.equal(pages.history._monthLoading, false);
+    assert.equal(pages.history._monthError, "月历离线失败");
+    assert.equal(pages.history._dayLoading, false);
+    assert.equal(pages.history._dayError, "");
+    // 隐藏期间界面 data 未被静默写入
+    assert.equal(pages.history.data.monthLoading, true);
+    assert.equal(pages.history.data.dayLoading, true);
+
+    // 恢复正常 loadMonth/loadDay，并观察 onShow 首次 renderFromState 统一将内存状态刷入界面
+    appStore.loadMonth = origLoadMonth;
+    appStore.loadDay = origLoadDay;
+    stats.history.reset();
+    await pages.history.onShow();
+    assert.ok(stats.history.renderCalls >= 1, "onShow 应刷新脏状态");
+    assert.equal(pages.history._stateDirty, false);
+    const firstActivePatch = stats.history.patches.find((p) => p && p.viewState === "active");
+    assert.ok(firstActivePatch, "onShow 应包含 active 状态渲染补丁");
+    assert.equal(firstActivePatch.monthLoading, false);
+    assert.equal(firstActivePatch.monthError, "月历离线失败");
+    assert.equal(firstActivePatch.dayLoading, false);
+    assert.equal(firstActivePatch.dayError, "");
+  } finally {
+    appStore.loadMonth = origLoadMonth;
+    appStore.loadDay = origLoadDay;
+    h.unloadAll();
+  }
+});
+
 (async () => {
   let failed = 0;
   for (const t of tasks) {
